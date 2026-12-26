@@ -241,6 +241,17 @@ CLI_BINARIES = {
 # CLIs whose non-interactive mode streams JSON events; the others return one text answer.
 STREAMING_CLIS = {"codex_cli", "cursor_cli", "gemini_cli"}
 
+
+def find_cli(binary: str) -> str | None:
+    """Desktop launches can inherit a PATH missing the per-user Codex install."""
+    found = shutil.which(binary)
+    if found or binary != "codex" or os.name != "nt":
+        return found
+    local = os.environ.get("LOCALAPPDATA")
+    if local and os.path.isabs(local):
+        return shutil.which(os.path.join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"))
+    return None
+
 _NON_INTERACTIVE_PREAMBLE = (
     "You are operating as a non-interactive text-generation engine, not a "
     "conversational assistant. Follow the ROLE and TASK below exactly and "
@@ -435,10 +446,11 @@ class LLMClient:
                 return alias
         if os.environ.get("NOVEL_OS_API_KEY") and os.environ.get("NOVEL_OS_BASE_URL"):
             return "openai_compatible"
-        # No paid key anywhere fall back to the Claude Code CLI if it's installed,
-        # so subscription users get zero-config, zero-cost generation.
+        # Preserve Claude preference when both login clients are installed.
         if shutil.which("claude"):
             return "claude_cli"
+        if find_cli("codex"):
+            return "codex_cli"
         raise LLMError(
             "No LLM provider configured. Set NOVEL_OS_LLM_PROVIDER and a key, or "
             "one of: ANTHROPIC_API_KEY, OPENAI_API_KEY, AZURE_OPENAI_API_KEY, "
@@ -511,7 +523,7 @@ class LLMClient:
 
     def _build_cli_binary(self, name: str) -> str:
         binary, label, install = CLI_BINARIES[name]
-        cli = shutil.which(binary)
+        cli = find_cli(binary)
         if not cli:
             raise LLMError(f"The {label} ('{binary}') was not found on PATH. {install}")
         return cli

@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
 from core import model_catalog
-from core.llm_client import OPENAI_COMPAT_ALIASES, ollama_local_base
+from core.llm_client import OPENAI_COMPAT_ALIASES, find_cli, ollama_local_base
 
 from .. import keystore, llm
 from ..db import get_session
@@ -332,7 +332,7 @@ def _has_claude_cli() -> bool:
     return shutil.which("claude") is not None
 
 
-# CLI-login providers offered in the UI only when their binary is on PATH.
+# Offer CLI logins when the runtime can locate their binary.
 CLI_OFFER_BINARIES = {"codex_cli": "codex", "cursor_cli": "cursor-agent", "gemini_cli": "gemini",
                       "copilot_cli": "copilot", "opencode_cli": "opencode", "qwen_cli": "qwen",
                       "kimi_cli": "kimi", "amp_cli": "amp"}
@@ -341,7 +341,7 @@ CLI_OFFER_BINARIES = {"codex_cli": "codex", "cursor_cli": "cursor-agent", "gemin
 def _has_cli(provider: str) -> bool:
     if provider == "claude_cli":
         return _has_claude_cli()
-    return shutil.which(CLI_OFFER_BINARIES[provider]) is not None
+    return find_cli(CLI_OFFER_BINARIES[provider]) is not None
 
 
 def ensure_detected(session: Session) -> list[dict]:

@@ -5,6 +5,7 @@ Subprocess calls are mocked: no real CLI runs and no account is touched."""
 import io
 import json
 import subprocess
+import sys
 
 import llm_client
 import pytest
@@ -74,6 +75,18 @@ def test_cli_offers_only_when_binary_present(cli_env):
     assert st._has_cli("gemini_cli") is True
     assert st._has_cli("codex_cli") is False
     assert st._has_cli("cursor_cli") is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows per-user install")
+def test_codex_outside_path(monkeypatch, tmp_path):
+    from server.routers import settings as st
+    exe = tmp_path / "Programs/OpenAI/Codex/bin/codex.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert st._has_cli("codex_cli")
+    assert LLMClient(provider="codex_cli")._backend == str(exe)
 
 
 # --- codex_cli -----------------------------------------------------------------
