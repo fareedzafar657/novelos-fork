@@ -1,5 +1,17 @@
 # Agents in Novel OS 2
 
+## Local code graph
+
+For codebase work, check [the local Graphify workflow](docs/CODE_GRAPH.md) before editing.
+Compare the built commit in `graphify-out/GRAPH_REPORT.md` with `git rev-parse HEAD`.
+If the graph is missing or stale and the tooling is configured, run
+`python -I -X utf8 scripts/code_graph.py` from the repo root. Use `graphify query`,
+`graphify explain` and `graphify path` to find existing implementations, callers and tests.
+Verify relationships against source, especially inferred links, dynamic routes and local edits.
+If Graphify is unavailable, use source search. The local post-commit hook refreshes the index.
+Keep all generated output local. Use only the project helper to build it. Avoid whole-directory
+extraction, semantic providers and publishing. Do not import application code to create the graph.
+
 Novel OS 2 replaces the old five-step JSON pipeline with a **cast**: per-book agents that share
 memory, talk in the writers' room, hand work to each other and stream their replies live.
 Code lives in `server/agents/` (`runtime.py`, `context.py`, `memory.py`, `suggest.py`, `extract.py`);

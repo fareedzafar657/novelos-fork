@@ -63,3 +63,7 @@ web/coverage
 *.swo
 *.tmp
 **/*.orig
+
+# Local planning and code intelligence
+/planning/
+/graphify-out/

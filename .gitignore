@@ -66,3 +66,7 @@ data/
 
 # Eval harness output (python -m scripts.eval --out eval/results); see docs/EVALS.md
 eval/results/
+
+# Local planning and code intelligence
+/planning/
+/graphify-out/
