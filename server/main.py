@@ -66,6 +66,7 @@ def _upload_limits() -> list[tuple[str, int]]:
     from .voice.ingest import MAX_UPLOAD_BYTES as VOICE_BYTES
 
     return [
+        (r"/api/sources/(book|library)/[^/]+/register", IMPORT_BYTES),
         (r"/api/projects/import(/preview|/start)?", IMPORT_BYTES),
         (r"/api/projects/restore", MAX_BACKUP_BYTES),
         (r"/api/projects/[^/]+/media", MEDIA_BYTES),

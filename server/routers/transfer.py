@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -38,7 +39,7 @@ async def _parse(file: UploadFile) -> ParsedBook:
 
 
 @router.post("/projects/import/preview")
-async def preview_import(file: UploadFile = File(...)):
+async def preview_import(file: UploadFile = File(...), destination: Literal["manuscript"] = Form("manuscript")):
     """Parse only: nothing is written."""
     return (await _parse(file)).report()
 
@@ -46,6 +47,7 @@ async def preview_import(file: UploadFile = File(...)):
 @router.post("/projects/import", status_code=201)
 async def import_manuscript(file: UploadFile = File(...), title: str | None = Form(None),
                             author: str | None = Form(None), genre: str | None = Form(None),
+                            destination: Literal["manuscript"] = Form("manuscript"),
                             session: Session = Depends(get_session)):
     book = await _parse(file)
     p = Project(title=(title or "").strip() or book.title, author=(author or "").strip(),
@@ -68,6 +70,7 @@ async def import_manuscript(file: UploadFile = File(...), title: str | None = Fo
 @router.post("/projects/import/start", status_code=202)
 async def start_import(file: UploadFile = File(...), allow_facts: bool = Form(False), title: str | None = Form(None),
                        author: str | None = Form(None), genre: str | None = Form(None),
+                       destination: Literal["manuscript"] = Form("manuscript"),
                        session: Session = Depends(get_session)):
     """First-run import: creates the book and starts one tracked job that writes the chapters,
     runs Codex extraction and optionally records memory facts. Poll the run for progress."""

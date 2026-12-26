@@ -13,6 +13,7 @@ from .book import (
     Project,
 )
 from .retention import RetentionRecord
+from .sources import SourceAsset, SourceReceipt
 from .studio import (
     BookMetadata,
     Connection,
@@ -51,6 +52,8 @@ __all__ = [
     "ResearchTask",
     "RetentionRecord",
     "Run",
+    "SourceAsset",
+    "SourceReceipt",
     "Thread",
     "Universe",
     "UniverseMembership",

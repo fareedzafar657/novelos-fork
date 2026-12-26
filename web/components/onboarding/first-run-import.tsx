@@ -12,7 +12,7 @@ import { projectsApi, qk } from "@/lib/api";
 import {
   IMPORT_ACCEPT, type ImportReport, type ImportRun, MAX_IMPORT_BYTES, transferApi,
 } from "@/lib/api/transfer";
-import { DropZone } from "@/components/transfer/import-sheet";
+import { DropZone, ManuscriptChoice } from "@/components/transfer/import-sheet";
 
 const TERMINAL = ["done", "failed", "cancelled"];
 
@@ -92,7 +92,6 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
     if (f.size > MAX_IMPORT_BYTES) { toast("That file is over 25 MB", "error"); return; }
     setFile(f);
     setReport(null);
-    preview.mutate(f);
   };
   const reset = () => { setFile(null); setReport(null); setTitle(""); };
 
@@ -193,6 +192,7 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
       <div className="mt-6">
         <DropZone accept={IMPORT_ACCEPT} busy={preview.isPending} onFile={choose}
           label={file ? file.name : "Drop your manuscript here"} hint="Up to 25 MB" />
+        <ManuscriptChoice file={file} busy={preview.isPending} preview={preview.mutate} cancel={reset} />
       </div>
       <p className="mt-5 text-[13px] text-body">
         No manuscript yet?{" "}

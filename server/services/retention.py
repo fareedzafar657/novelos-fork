@@ -346,6 +346,9 @@ def preview(s: Session, item: RetentionRecord) -> dict:
     info["dependencies"] = {name: len(values) for name, values in data.get("rows", {}).items() if values}
     info["chapter_id"] = data.get("chapter", {}).get("id", data.get("chapter_id"))
     if item.kind == "project":
+        from .source_inventory import inventory as source_rows
+
+        info["dependencies"]["source receipts"] = len(source_rows(s, "book/" + pid))
         info["dependencies"]["other recycled items"] = len(children(s, pid))
     if item.kind == "chapter":
         info["dependencies"].update(decisions=len(data["decisions"]), conversations=len(data["threads"]),
@@ -384,6 +387,9 @@ def purge(s: Session, item: RetentionRecord, confirmation: str) -> None:
         if s.get(Project, pid):
             raise HTTPException(409, "The book has already been restored.")
         path = _directory(item.id, True)
+        from .source_inventory import inventory, remove
+
+        remove(s, inventory(s, "book/" + pid))
         for child in children(s, pid):
             s.delete(child)
     elif item.kind == "media" and not info["shared"]:

@@ -3,7 +3,7 @@
 import { clsx } from "clsx";
 import {
   Bot, BookOpen, Brain, Download, Fingerprint, GitBranch, Globe, Headphones, Image as ImageIcon,
-  Library, LibraryBig, Orbit, Plug, Search, Shield, SlidersHorizontal, Users, Users2,
+  Inbox, Library, LibraryBig, Orbit, Plug, Search, Shield, SlidersHorizontal, Users, Users2,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -61,6 +61,7 @@ function projectNav(id: string): NavGroup[] {
 
 const LIBRARY: Item[] = [
   { href: "/", label: "Library", icon: Library, exact: true },
+  { href: "/sources", label: "Source inbox", icon: Inbox },
   { href: "/universes", label: "Universes", icon: Orbit },
 ];
 const SETTINGS: Item[] = [

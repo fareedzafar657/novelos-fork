@@ -3,6 +3,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import { AlertTriangle, FileText, Upload } from "lucide-react";
+import Link from "next/link";
 import { useRef, useState, type DragEvent } from "react";
 import { Sheet } from "@/components/settings/sheet";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,15 @@ export function DropZone({ accept, label, hint, onFile, busy }: {
   );
 }
 
+export function ManuscriptChoice({ file, busy, preview, cancel }: {
+  file: File | null; busy: boolean; preview: (file: File) => void; cancel: () => void;
+}) {
+  return file && <div className="mt-3 flex flex-wrap gap-2">
+    <Button disabled={busy} onClick={() => preview(file)}>Preview as manuscript</Button>
+    <Button variant="ghost" disabled={busy} onClick={cancel}>Cancel selection</Button>
+  </div>;
+}
+
 export function ImportSheet({ open, onClose, onDone }: {
   open: boolean; onClose: () => void; onDone: (p: Project) => void;
 }) {
@@ -78,10 +88,9 @@ export function ImportSheet({ open, onClose, onDone }: {
 
   const choose = (f: File) => {
     if (f.size > MAX_IMPORT_BYTES) { toast("That file is over 25 MB", "error"); return; }
-    if (f.name.toLowerCase().endsWith(".zip")) { restore.mutate(f); return; }
+    if (f.name.toLowerCase().endsWith(".zip")) { toast("Choose Restore from backup below for a book backup.", "error"); return; }
     setFile(f);
     setReport(null);
-    preview.mutate(f);
   };
 
   const acts = new Set(report?.chapters.map((c) => c.act)).size > 1;
@@ -99,8 +108,10 @@ export function ImportSheet({ open, onClose, onDone }: {
       ) : undefined}>
       {!report ? (
         <div className="space-y-8">
+          <p className="text-sm text-body">This import previews chapters for a new book. For research, private reading or voice samples, open the <Link href="/sources" className="underline" onClick={close}>source inbox</Link>.</p>
           <DropZone accept={IMPORT_ACCEPT} busy={preview.isPending} onFile={choose}
             label={file ? file.name : "Drop your manuscript here"} hint="Word (.docx), Markdown, plain text or EPUB, up to 25 MB" />
+          <ManuscriptChoice file={file} busy={preview.isPending} preview={preview.mutate} cancel={reset} />
           <p className="text-[14px] leading-relaxed text-body">
             We split the file into chapters on its headings or &ldquo;Chapter&rdquo; lines, keep your paragraphs and
             italics, and show you the split before anything is saved.

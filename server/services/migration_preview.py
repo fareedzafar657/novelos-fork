@@ -155,7 +155,10 @@ def _copy_and_compare(source: Connection, target: Connection) -> dict[str, int]:
         query = sa.select(*columns).order_by(*table.primary_key.columns)
         expected = hashlib.sha256()
         count = 0
-        for batch in source.execute(query).mappings().partitions(250):
+        # Bound memory when copying managed source files.
+        size = 1 if name == "sourceasset" else 250
+        stream = query.execution_options(yield_per=size) if name == "sourceasset" else query
+        for batch in source.execute(stream).mappings().partitions(size):
             rows = []
             for item in batch:
                 row = dict(item)
@@ -174,7 +177,7 @@ def _copy_and_compare(source: Connection, target: Connection) -> dict[str, int]:
             count += len(rows)
         actual = hashlib.sha256()
         seen = 0
-        for record in target.execute(query.execution_options(yield_per=250)).mappings():
+        for record in target.execute(query.execution_options(yield_per=size)).mappings():
             actual.update(json.dumps(dict(record), sort_keys=True, default=str).encode())
             seen += 1
         if count != seen or actual.digest() != expected.digest():

@@ -111,12 +111,13 @@ def test_app_limits_come_from_the_handler_constants():
     from server.publish.media import MAX_BYTES as MEDIA
     from server.routers.transfer import MAX_BACKUP_BYTES
     from server.voice.ingest import MAX_UPLOAD_BYTES as VOICE
-    assert [cap for _p, cap in caps] == [IMPORT, MAX_BACKUP_BYTES, MEDIA, VOICE]
+    assert [cap for _p, cap in caps] == [IMPORT, IMPORT, MAX_BACKUP_BYTES, MEDIA, VOICE]
 
 
 @pytest.mark.parametrize("path,cap_name", [
     ("/api/projects/p1/media", "MEDIA"),
     ("/api/projects/import", "IMPORT"),
+    ("/api/sources/book/p1/register", "IMPORT"),
 ])
 def test_real_routes_refuse_declared_oversize(client, project, path, cap_name):
     from server.importer.parse import MAX_BYTES as IMPORT
