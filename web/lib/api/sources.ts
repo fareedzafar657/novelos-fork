@@ -12,7 +12,13 @@ export type Source = {
   creator: string; language: string; url: string; previous: string;
   storage: string; path: string; filename: string; rights: string[];
 };
-export type Receipt = Source & { id: string; scope: string; created_at: string };
+export type Result = {
+  format: string; warnings?: string[]; units: {
+    locator: string; title?: string; text?: string; thumbnail?: string; ocr?: boolean;
+    cells?: { address: string; value: string; format: string }[];
+  }[];
+};
+export type Receipt = Source & { ready?: boolean; id: string; scope: string; created_at: string };
 type Preview = { duplicates: string[]; confirmation: string };
 export const sources = {
   list: (root: string) => api.get<Receipt[]>(root),
@@ -34,6 +40,8 @@ export const sources = {
     if (reviewed.file) body.set("file", reviewed.file);
     return api.post<Receipt>(root + "/register", body);
   },
+  extract: (root: string, row: Receipt) =>
+    api.post<Result>(root + "/" + row.id + "/extract", { fetch: row.storage === "wiki" && !row.ready }),
   remove: (root: string, id: string) => api.post(root + "/" + id + "/remove", {}),
   check: (root: string, id: string, path: string) =>
     api.post<{ status: string }>(root + "/" + id + "/check", { path }),

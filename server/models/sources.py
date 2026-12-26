@@ -20,3 +20,9 @@ class SourceReceipt(SQLModel, table=True):
     fingerprint: str
     asset: str | None = Field(default=None, foreign_key="sourceasset.digest", index=True)
     created_at: datetime = created_field()
+
+
+class SourcePreview(SQLModel, table=True):
+    receipt_id: str = Field(primary_key=True, foreign_key="sourcereceipt.id", ondelete="CASCADE")
+    result: dict = json_field()
+    created_at: datetime = created_field()

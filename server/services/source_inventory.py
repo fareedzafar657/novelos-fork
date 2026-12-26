@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, model_validator
@@ -30,12 +31,12 @@ class Registration(BaseModel):
     revision: str = Field(min_length=1)
     locator: str = Field(min_length=1)
     previous: str = ""
-    storage: Literal["reference", "managed", "external"]
+    storage: Literal["reference", "managed", "external", "wiki"]
     url: str = ""
     path: str = ""
     filename: str = ""
     digest: str = Field(default="", pattern="^([0-9a-f]{64})?$")
-    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style"]] = Field(
+    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style", "fetch"]] = Field(
         default_factory=list, max_length=6)
 
     @model_validator(mode="after")
@@ -55,7 +56,18 @@ class Registration(BaseModel):
             allowed.add("style")
         elif self.destination != "reading":
             allowed.update(("quote", "embed", "extract"))
-        if self.storage != "managed":
+        if self.storage == "wiki":
+            parsed = urlsplit(self.url)
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            if (self.family != "wiki" or self.destination not in {"research", "candidate"}
+                    or parsed.scheme != "https" or parsed.port not in (None, 443)
+                    or not self.revision.isascii() or not self.revision.isdigit()
+                    or params.get("oldid") != [self.revision] or set(params) - {"title", "oldid"}
+                    or len(params.get("title", [])) > 1
+                    or set(self.rights) != {"fetch", "extract", "retain"}):
+                raise ValueError("Use a permanent HTTPS wiki link with ?oldid= matching the revision and all three permissions.")
+            allowed.add("fetch")
+        elif self.storage != "managed":
             allowed.remove("retain")
         if self.storage == "reference":
             allowed.clear()
@@ -77,7 +89,7 @@ def fingerprint(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def external(name: str) -> str:
+def read_external(name: str) -> bytes:
     root = os.getenv("NOVEL_OS_SOURCE_ROOT")
     parts = name.split("/")
     if not root or any(p in ("", ".", "..") or p.rstrip(" .") != p or ":" in p or "\\" in p
@@ -90,9 +102,13 @@ def external(name: str) -> str:
                 or not target.is_file() or target.stat().st_nlink != 1):
             raise HTTPException(422, "Select a regular source file without links.")
         with target.open("rb") as stream:
-            return fingerprint(stream.read(MAX_BYTES + 1))
+            return stream.read(MAX_BYTES + 1)
     except (OSError, RuntimeError, ValueError) as exc:
         raise HTTPException(404, "External file is missing or inaccessible.") from exc
+
+
+def external(name: str) -> str:
+    return fingerprint(read_external(name))
 
 
 def inventory(s: Session, scope: str) -> list[SourceReceipt]:

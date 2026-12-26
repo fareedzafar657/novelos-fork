@@ -3,12 +3,14 @@
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..db import get_session
+from ..importer.comics import Refused
 from ..importer.parse import MAX_BYTES
-from ..models import Project, SourceAsset, SourceReceipt, Universe
+from ..models import Project, SourceAsset, SourcePreview, SourceReceipt, Universe
 from ..services import source_inventory as store
+from ..services import source_previews
 from .universes import private
 
 router = APIRouter(prefix="/sources/{kind}/{owner}", tags=["sources"], dependencies=[Depends(private)])
@@ -27,7 +29,9 @@ def receipt(row: SourceReceipt) -> dict:
 
 @router.get("")
 def listing(scope: str = Depends(scoped), s: Session = Depends(get_session)):
-    return [receipt(r) for r in store.inventory(s, scope)]
+    ready = set(s.exec(select(SourcePreview.receipt_id).join(
+        SourceReceipt, col(SourceReceipt.id) == col(SourcePreview.receipt_id)).where(SourceReceipt.scope == scope)))
+    return [{**receipt(r), "ready": r.id in ready} for r in store.inventory(s, scope)]
 
 
 @router.post("/preview")
@@ -96,3 +100,30 @@ def remove(key: str, scope: str = Depends(scoped), s: Session = Depends(get_sess
     store.remove(s, [store.find(s, scope, key)])
     s.commit()
     return {"removed": key}
+
+
+class Extraction(BaseModel):
+    fetch: bool = False
+
+
+@router.post("/{key}/extract")
+def extract(key: str, data: Extraction, kind: store.Scope, owner: str,
+            scope: str = Depends(scoped), s: Session = Depends(get_session)):
+    try:
+        result = source_previews.process(s, scope, key, data.fetch)
+    except Refused as exc:
+        raise HTTPException(422, str(exc)) from exc
+    scoped(kind, owner, s)
+    row = store.find(s, scope, key)
+    if "retain" not in row.details["rights"]:
+        return result
+    saved = s.get(SourcePreview, key)
+    if saved:
+        return saved.result
+    s.add(SourcePreview(receipt_id=key, result=result))
+    try:
+        s.commit()
+    except IntegrityError as exc:
+        s.rollback()
+        raise HTTPException(409, "Receipt changed during extraction. Retry this item.") from exc
+    return result

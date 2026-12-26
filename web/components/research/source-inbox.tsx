@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
+import { BatchReview, BulkFiles } from "@/components/transfer/batch-review";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Page, PageHeader } from "@/components/ui/page";
@@ -57,7 +58,9 @@ function Inventory({ root, purpose, name }: { root: string; purpose: Purpose; na
   const rows = list.data?.filter(r => r.destination === purpose) ?? [];
   const [version, reset] = useState(0);
   const refresh = () => client.invalidateQueries({ queryKey });
-  return <div className="grid items-start gap-6 md:grid-cols-[3fr_2fr]">
+  return <>
+    <BatchReview root={root} rows={rows} refresh={refresh} />
+    <div className="grid items-start gap-6 md:grid-cols-[3fr_2fr]">
     <Registration key={version} {...{ root, purpose, name, rows }} cancel={() => reset(version + 1)}
       done={() => { reset(version + 1); void refresh(); }} />
     <section className="min-w-0 space-y-3">
@@ -66,7 +69,7 @@ function Inventory({ root, purpose, name }: { root: string; purpose: Purpose; na
       {list.isSuccess && !rows.length && <p className="text-sm text-body">No registrations for this purpose yet.</p>}
       {rows.map(row => <RecordCard key={row.id} {...{ row, root, refresh }} />)}
     </section>
-  </div>;
+  </div></>;
 }
 
 function Registration({ root, purpose, name, rows, cancel, done }: {
@@ -86,7 +89,8 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
     <Field label={label}><Input required={required} maxLength={500} value={data[key]}
       onChange={e => set({ ...data, [key]: e.target.value })} /></Field>;
   const managed = data.storage === "managed";
-  const rights = [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed"])];
+  const wiki = data.storage === "wiki";
+  const rights = wiki ? ["fetch", "retain", "extract"] : [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed"])];
   return <section className={panel}>
     <h2 className="font-display text-xl font-bold">{preview.data ? "Review registration" : "New source"}</h2>
     <p className="text-sm text-body">{purposes[purpose]} / {name}</p>
@@ -102,7 +106,7 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
       <fieldset className="min-w-0 space-y-4" disabled={preview.isPending}>
         {input("title", "Source title")}
         <Field label="Source family"><select className={field} value={data.family}
-          onChange={e => set({ ...data, family: e.target.value })}>
+          onChange={e => set({ ...data, family: e.target.value, ...(wiki ? { storage: "reference", rights: [] } : {}) })}>
           {(voice ? ["original"] : reading ? ["fanfiction", ...families] : families).map(f => <option key={f}>{f}</option>)}
         </select></Field>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -116,29 +120,32 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
           {rows.map(r => <option key={r.id} value={r.id}>{r.title} / {r.revision} / {r.id}</option>)}
         </select></Field>}
         {input("locator", "Locator (chapter, page order or selected spans)")}
-        {input("url", "Single URL (optional, never fetched)", false)}
+        {input("url", wiki ? "Permanent HTTPS URL with ?oldid= matching Revision" : "Single URL (optional, never fetched)", wiki)}
         <Field label="Storage"><select className={field} value={data.storage} onChange={e => {
           pick(undefined); set({ ...data, storage: e.target.value, rights: [], filename: "", path: "" });
         }}>
           <option value="reference">Reference only</option><option value="managed">Managed copy</option>
           <option value="external">External file</option>
+          {data.family === "wiki" && !reading && !voice && <option value="wiki">Wiki revision</option>}
         </select></Field>
         {managed && <Field label="Local file (up to 25 MB)"><input className={field} type="file" required
           onChange={e => { const f = e.target.files?.[0]; pick(f); set({ ...data, filename: f?.name ?? "" }); }} /></Field>}
         {data.storage === "external" && input("path", "Path relative to configured source folder")}
         {data.storage === "reference" ? <p className="text-sm">Only this citation will be stored.</p> : <>
-          <p className="text-sm">{managed ? "Preview sends a fingerprint. Confirmation uploads the file." :
+          <p className="text-sm">{wiki ? "Registration saves permissions only. Running extraction later contacts the site and stores its text." : managed ? "Preview sends a fingerprint. Confirmation uploads the file." :
             "Preview reads the external file to verify its identity."} Select permitted uses.</p>
           <div className="flex flex-wrap gap-3">{rights.map((right, i) => <label key={right} className="text-sm">
-            <input type="checkbox" required={!i} checked={data.rights.includes(right)} onChange={e => set({
+            <input type="checkbox" required={wiki || !i} checked={data.rights.includes(right)} onChange={e => set({
               ...data, rights: e.target.checked ? [...data.rights, right] : data.rights.filter(r => r !== right),
-            })} /> {right}{!i && " (required)"}
+            })} /> {right}{(wiki || !i) && " (required)"}
           </label>)}</div>
         </>}
         <Button type="submit" disabled={preview.isPending}>Preview source</Button>
         <Button variant="ghost" onClick={cancel}>Cancel</Button>
       </fieldset>
     </form>}
+    {!reading && !voice && !preview.data && !preview.isPending &&
+      <BulkFiles root={root} purpose={purpose} done={done} />}
     {(preview.error || save.error) && <p role="alert">{(preview.error || save.error)?.message}</p>}
   </section>;
 }

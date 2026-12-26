@@ -84,6 +84,7 @@ TABLE_CLASSES: dict[str, str] = {
     "retentionrecord": LOCAL,
     # Shared libraries and pins belong to workspace recovery, never a portable book.
     "sourceasset": LOCAL,
+    "sourcepreview": LOCAL,
     "sourcereceipt": LOCAL,
     "universe": LOCAL,
     "universerelease": LOCAL,
