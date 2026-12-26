@@ -40,10 +40,28 @@ Wiki capture checks robots rules and public addresses, requests one static HTML 
 
 Install the updated server requirements in the target environment before rollout. File decoders run in separate processes with a 30-second timeout, a 512 MiB resident memory watchdog and a 3 MiB preview ceiling. Archives allow 1,500 entries and 96 MiB declared decompressed size. PDFs and comics support up to 300 pages. Split large tables at 2,000 rows, 256 columns or 20,000 cells. Keep units and notes with their rows.
 
+## Visual review
+
+1. Register a managed image, comic or PDF as book research or a library candidate. Approve retention and extraction. For optional model analysis, also approve **vision** on this receipt. Register an additional authorized use for older copies without that right.
+2. Inspect the source, select a page, then open **Review panels**. A separate worker renders the original at up to 2,048 pixels on the longer side. It suggests panel boundaries from continuous white gutters. Select right-to-left order for manga. Check borderless art and overlapping panels by hand.
+3. Select a panel or drag around a speech bubble. The box records left, top, right and bottom in thousandths of the rendered page. Set the reading order and script independently. For a sequence, link a current earlier region from the same receipt.
+4. Choose local OCR, an approved model, or a manual reading. Compare versions in the history. Each version records the script, region, order, processor, confidence threshold and linked reading. Local OCR also returns text positions in crop pixels. A low score or conflicting text, attribution or translation calls for individual inspection.
+5. **Reopen region** restores a reading and its box for correction. For another page, switch pages and reopen the reading there. Keep visible actions separate from inferred motives. Leave transcription, speakers and translation blank on a silent panel. Identify speakers by line and mark guesses.
+6. **Save reading** appends a human version. Machine readings stay pending. Select reliable independent results to review together. A correction flags downstream readings for recheck. Relink them to the revised region before reassessing the sequence. No automatic model rerun, publication, chapter edit or canon update occurs.
+
+### Optional processors
+
+- Manual review and panel suggestions work without OCR packages. For English CPU OCR install the project's optional OCR extra with `python -m pip install ".[ocr]"` in the server environment. RapidOCR needs at least 768 MiB available memory for selection. Local suggestions consider available memory, installed packs, script and panel count.
+- Tesseract runs from PATH with installed `eng`, `jpn` or `jpn_vert` data. Use a tight region around a vertical column. A missing engine or script remains unavailable. OCR confidence is a conservative minimum across recognized lines or words, not a calibrated probability. An empty result does not establish silence.
+- For optional vision, configure a compatible loopback Ollama model or an OpenAI connection. In **Settings** open **Permissions and spending**. Choose the book for research or the studio for library candidates, then approve **vision** with an exact model ID, source permission and local billing or a fixed per-request estimate with a spending limit. The model must support image inputs and structured responses. CLI text access grants no image access.
+- Each model call needs explicit confirmation. It includes only the selected crop, the previous crop if linked, script and analysis instructions. The server checks grants and spending again at dispatch. No fallback, background requests or automatic paid retries. Protected book restrictions remain in force. A fixed estimate reserves budget locally and does not guarantee provider pricing.
+
+The visual workspace is limited to retained copies. External paths, reference-only records, private reading and voice samples cannot create saved visual analyses. History is scoped to one receipt and capped at 2,000 versions or 8 MB of serialized history. Review records follow the source through recovery and are removed with its receipt.
+
 ## Recovery and privacy
 
 The studio owner can choose different books. Linked books, beta readers, public media, model prompts and portable book exports receive no source inventory. Reusing a file requires its own registration for each use. Managed bytes are shared internally by fingerprint. Removing a receipt permanently revokes that use. The last managed grant removes the database copy. External originals and existing backups stay intact.
 
 Recycling a book hides its receipts and keeps their grants for recovery. Permanent book purge removes them. Encrypted workspace backups include the receipts and managed bytes within the existing 64 MiB rehearsal ceiling. Larger workspaces need an offline database backup. Back up external originals separately and recheck paths after moving a workspace.
 
-Migration `f138c427e30a` adds two local tables. Migration `1c97e310d922` adds the private preview table. Rehearse on a copy before starting the updated server against live data. Downgrade refuses to discard registered sources. Restore a verified pre-upgrade backup for rollback.
+Migration `f138c427e30a` adds two local tables. Migration `1c97e310d922` adds the private preview table. Migration `26cc4a611d04` adds visual history. Rehearse on a copy before starting the updated server against live data. Downgrade refuses to discard registered sources. Restore a verified pre-upgrade backup for rollback.

@@ -38,7 +38,7 @@ class Strict(BaseModel):
 
 class Grant(Strict):
     provider: str = Field(min_length=1, max_length=100)
-    operation: Literal["text", "test", "playground", "embedding", "image", "audio", "web"]
+    operation: Literal["text", "test", "playground", "embedding", "image", "audio", "web", "vision"]
     model: str = Field(default="", max_length=200)
     task: str = Field(default="", max_length=80)
     background: bool = False
@@ -52,6 +52,9 @@ class Grant(Strict):
 
     @model_validator(mode="after")
     def valid(self):
+        if self.operation == "vision" and (not self.model.strip() or self.provider not in ("ollama", "openai")
+                                           or not self.source or self.background):
+            raise ValueError("Vision requires an exact model and interactive source permission.")
         if self.billing == "subscription" and (self.provider not in caps.CLI or self.operation not in
                                                 ("text", "test", "playground")):
             raise ValueError("Only subscription CLI text routes qualify.")
@@ -228,7 +231,7 @@ def attempt(provider: str, operation: str, *, project: str = "", model: str = ""
     if job and project and job.project != project:
         raise Denied("Project changed before dispatch.")
     scope = project or (job.project if job else STUDIO)
-    if operation not in ("test", "playground") and scope == STUDIO:
+    if operation not in ("test", "playground") and scope == STUDIO and not (operation == "vision" and project == STUDIO):
         raise Denied("Project scope required.")
     d: dict = {"provider": provider, "operation": operation, "model": model, "task": task or caps.active_task.get() or operation,
              "agent": agent or (job.agent if job else ""), "run": job.run if job else "",

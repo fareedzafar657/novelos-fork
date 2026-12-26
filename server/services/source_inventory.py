@@ -36,7 +36,7 @@ class Registration(BaseModel):
     path: str = ""
     filename: str = ""
     digest: str = Field(default="", pattern="^([0-9a-f]{64})?$")
-    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style", "fetch"]] = Field(
+    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style", "fetch", "vision"]] = Field(
         default_factory=list, max_length=6)
 
     @model_validator(mode="after")
@@ -56,6 +56,8 @@ class Registration(BaseModel):
             allowed.add("style")
         elif self.destination != "reading":
             allowed.update(("quote", "embed", "extract"))
+            if self.storage == "managed" and "extract" in self.rights:
+                allowed.add("vision")
         if self.storage == "wiki":
             parsed = urlsplit(self.url)
             params = parse_qs(parsed.query, keep_blank_values=True)

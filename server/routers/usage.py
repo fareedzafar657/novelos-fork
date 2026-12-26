@@ -17,6 +17,6 @@ def usage(scope: str, session: Session = Depends(get_session)) -> dict:
 @router.put("/{scope}")
 def configure(scope: str, body: dispatch.Policy) -> dispatch.Policy:
     for grant in body.grants:
-        if (scope == dispatch.STUDIO) != (grant.operation in ("test", "playground")):
+        if grant.operation != "vision" and (scope == dispatch.STUDIO) != (grant.operation in ("test", "playground")):
             raise HTTPException(422, "Choose the correct project or studio scope.")
     return dispatch.save(scope, body)

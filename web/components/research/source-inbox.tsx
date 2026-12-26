@@ -90,7 +90,7 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
       onChange={e => set({ ...data, [key]: e.target.value })} /></Field>;
   const managed = data.storage === "managed";
   const wiki = data.storage === "wiki";
-  const rights = wiki ? ["fetch", "retain", "extract"] : [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed"])];
+  const rights = wiki ? ["fetch", "retain", "extract"] : [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed", ...(managed ? ["vision"] : [])])];
   return <section className={panel}>
     <h2 className="font-display text-xl font-bold">{preview.data ? "Review registration" : "New source"}</h2>
     <p className="text-sm text-body">{purposes[purpose]} / {name}</p>
@@ -140,6 +140,7 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
             })} /> {right}{(wiki || !i) && " (required)"}
           </label>)}</div>
         </>}
+        {data.rights.includes("vision") && <p className="text-sm">Vision also requires extraction. Each model request needs separate approval for the selected region.</p>}
         <Button type="submit" disabled={preview.isPending}>Preview source</Button>
         <Button variant="ghost" onClick={cancel}>Cancel</Button>
       </fieldset>

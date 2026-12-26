@@ -13,7 +13,7 @@ from .book import (
     Project,
 )
 from .retention import RetentionRecord
-from .sources import SourceAsset, SourcePreview, SourceReceipt
+from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
 from .studio import (
     BookMetadata,
     Connection,
@@ -61,6 +61,7 @@ __all__ = [
     "UniverseRelease",
     "UniverseRuleSet",
     "UniverseSnapshot",
+    "VisualReview",
     "VoiceProfile",
     "VoiceSample",
 ]

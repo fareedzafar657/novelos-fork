@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
+import { PanelReview } from "@/components/research/panel-review";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { sources, type Purpose, type Receipt, type Result } from "@/lib/api/sources";
@@ -69,11 +70,11 @@ export function BatchReview({ root, rows, refresh }: {
       {!!failed.length && <Button variant="secondary" disabled={busy} onClick={() => run(failed)}>Retry failed ({failed.length})</Button>}
       {busy && <Button variant="ghost" onClick={() => { stop.current = true; }}>Stop after this item</Button>}
     </div>
-    {current && opened && <Units key={current.id} row={current} result={opened.result} close={() => show(undefined)} />}
+    {current && opened && <Units root={root} key={current.id} row={current} result={opened.result} close={() => show(undefined)} />}
   </section>;
 }
 
-function Units({ row, result, close }: { row: Receipt; result: Result; close: () => void }) {
+function Units({ root, row, result, close }: { root: string; row: Receipt; result: Result; close: () => void }) {
   const [index, select] = useState(0);
   const unit = result.units[index] ?? result.units[0];
   return <div className="space-y-3 border-t border-rule pt-4 text-sm">
@@ -100,7 +101,9 @@ function Units({ row, result, close }: { row: Receipt; result: Result; close: ()
         </button>)}
       </div>
       <strong>{unit.title || unit.locator}</strong>
-      {unit.ocr && <p>Needs OCR or visual review. No text inferred.</p>}
+      {unit.thumbnail && row.storage === "managed" ?
+        <PanelReview key={index} root={root} row={row} page={index + 1} navigate={n => select(n - 1)} /> :
+        unit.ocr && <p>Register a managed copy with extraction rights for saved visual review.</p>}
       <p className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{unit.text}</p>
     </>}
   </div>;

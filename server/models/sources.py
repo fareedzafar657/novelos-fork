@@ -22,6 +22,12 @@ class SourceReceipt(SQLModel, table=True):
     created_at: datetime = created_field()
 
 
+class VisualReview(SQLModel, table=True):
+    receipt_id: str = Field(primary_key=True, foreign_key="sourcereceipt.id", ondelete="CASCADE")
+    revision: int
+    history: list = json_field([])
+
+
 class SourcePreview(SQLModel, table=True):
     receipt_id: str = Field(primary_key=True, foreign_key="sourcereceipt.id", ondelete="CASCADE")
     result: dict = json_field()

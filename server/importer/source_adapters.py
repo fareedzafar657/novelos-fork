@@ -77,7 +77,12 @@ def _worker() -> None:
 
     threading.Thread(target=guard, daemon=True).start()
     try:
-        result = decode(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+        raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        if len(sys.argv) > 2:
+            from ..services.visual_analysis import render
+            result = render(raw, sys.argv[1], json.loads(sys.argv[2]))
+        else:
+            result = decode(raw, sys.argv[1])
         if not result["units"]:
             raise Refused("No readable units found.")
         encoded = json.dumps(result, ensure_ascii=False).encode()
@@ -92,15 +97,21 @@ def _worker() -> None:
     sys.stdout.buffer.write(encoded)
 
 
-def preview(data: bytes, name: str) -> dict:
+def preview(data: bytes, name: str, visual: dict | None = None) -> dict:
     ext = Path(name).suffix.lower()
     if not ext or len(ext) > 10 or not ext[1:].isascii() or not ext[1:].isalnum():
         raise Refused("Choose a file with a supported extension.")
     env = {k: v for k, v in os.environ.items()
            if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LANG", "HOME", "USERPROFILE"}}
+    args = [sys.executable, "-m", "server.importer.source_adapters", ext]
+    if visual:
+        args.append(json.dumps(visual))
+        env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        if visual["engine"] == "tesseract" and "TESSDATA_PREFIX" in os.environ:
+            env["TESSDATA_PREFIX"] = os.environ["TESSDATA_PREFIX"]
     with _slots:
         try:
-            out = subprocess.run([sys.executable, "-m", "server.importer.source_adapters", ext],
+            out = subprocess.run(args,
                                  env=env, input=data, capture_output=True, timeout=30, check=True)
             result = json.loads(out.stdout)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
