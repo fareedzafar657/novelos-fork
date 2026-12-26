@@ -105,6 +105,9 @@ def client_for(route: Route | None, max_tokens: int | None = None) -> LLMClient:
 def complete(session: Session, system: str, user: str, *, agent: Agent | None = None,
              max_tokens: int | None = None) -> tuple[str, Route | None, str]:
     """Run one completion. Returns (text, route, model_used)."""
+    from .providers_guard import check_project_dispatch
+
+    check_project_dispatch(session, agent)
     route = resolve(session, agent)
     client = client_for(route, max_tokens)
     text = client.complete(system=system, user=user)
@@ -133,6 +136,9 @@ def complete_streaming(session: Session, system: str, user: str, *, on_text: Cal
     """Like complete(), but calls on_text(text_so_far) as chunks arrive.
 
     Providers that can't stream deliver one chunk; the result is identical."""
+    from .providers_guard import check_project_dispatch
+
+    check_project_dispatch(session, agent)
     route = resolve(session, agent)
     client = client_for(route, max_tokens)
     text = ""

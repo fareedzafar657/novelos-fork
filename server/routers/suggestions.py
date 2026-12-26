@@ -13,6 +13,7 @@ from ..db import get_session
 from ..models import Chapter, ChapterVersion, Project
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
+from ..services import access
 from ..services import book as svc
 from ..services.revisions import WriteGuard, guard
 from .book import ChapterOut, _agent_names, _row
@@ -92,12 +93,15 @@ def _finish(session: Session, project_id: str, c: Chapter, accepted: int) -> Cha
 @router.get(P, response_model=list[SuggestionOut])
 def list_suggestions(project_id: str, n: int, session: Session = Depends(get_session)):
     _chapter(session, project_id, n)
+    if access.policy(session, project_id):
+        return []
     return [_out(x) for x in _open(session, project_id, n)]
 
 
 @router.post(P, status_code=202)
 def request_suggestions(project_id: str, n: int, body: SuggestIn | None = None,
                         session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     c = _chapter(session, project_id, n)
     if not c.text.strip():
         raise HTTPException(400, "This chapter has no text yet")
@@ -114,6 +118,7 @@ def request_suggestions(project_id: str, n: int, body: SuggestIn | None = None,
 @router.post(P + "/accept-all", response_model=ChapterOut)
 def accept_all(project_id: str, n: int, body: WriteGuard | None = None,
                session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, "accept-all"):
         return _row(c, _agent_names(session, project_id), full=True)
@@ -132,6 +137,7 @@ def accept_all(project_id: str, n: int, body: WriteGuard | None = None,
 @router.post(P + "/{sid}/accept", response_model=ChapterOut)
 def accept(project_id: str, n: int, sid: str, body: WriteGuard | None = None,
                session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, f"accept:{sid}"):
         return _row(c, _agent_names(session, project_id), full=True)

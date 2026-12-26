@@ -15,6 +15,7 @@ from ..db import get_session
 from ..llm import resolve
 from ..models import Agent, Chapter, Message, Project, Run, Thread
 from ..providers_guard import check_provider
+from ..services import access
 from ..services.revisions import WriteGuard, guard
 
 router = APIRouter(tags=["agents"])
@@ -127,7 +128,12 @@ def _chapter(s: Session, pid: str, n: int) -> Chapter:
     return ch
 
 
-def run_out(r: Run) -> RunOut:
+def run_out(r: Run, *, protected: bool = False) -> RunOut:
+    if protected:
+        return RunOut(id=r.id, agent_id=r.agent_id, task=r.task, chapter=r.chapter, status=r.status,
+                      error=access.UNAVAILABLE if r.status == "failed" else "", provider="", model="",
+                      tokens_in=0, tokens_out=0, output={}, created_at=r.created_at.isoformat(),
+                      finished_at=r.finished_at.isoformat() if r.finished_at else None, retryable=False)
     return RunOut(id=r.id, agent_id=r.agent_id, task=r.task, chapter=r.chapter, status=r.status, error=r.error,
                   provider=r.provider, model=r.model, tokens_in=r.tokens_in, tokens_out=r.tokens_out,
                   output=r.output or {}, created_at=r.created_at.isoformat(),
@@ -202,11 +208,14 @@ def update_agent(pid: str, aid: str, body: AgentPatch, s: Session = Depends(get_
     patch = body.model_dump(exclude_unset=True)
     if "provider" in patch and patch["provider"] is not None:
         patch["provider"] = check_provider(patch["provider"])
+    if patch.get("enabled") is False:
+        access.retire(s, pid, aid)
     for k, v in patch.items():
         setattr(a, k, v)
     s.add(a)
     s.commit()
     s.refresh(a)
+    events.publish(pid, "agent.updated", {"id": aid})
     return _outs(s, pid, [a])[0]
 
 
@@ -217,12 +226,14 @@ def delete_agent(pid: str, aid: str, s: Session = Depends(get_session)):
         same = s.exec(select(Agent.id).where(Agent.project_id == pid, Agent.role == a.role, Agent.id != aid)).first()
         if not same:
             raise HTTPException(409, f"This is the only {a.role}. Add another {a.role} before deleting it.")
+    access.retire(s, pid, aid)
     for ch in s.exec(select(Chapter).where(Chapter.assigned_agent_id == aid, Chapter.project_id == pid)).all():
         guard(s, ch, None, "unassign")
         ch.assigned_agent_id = None
         s.add(ch)
     s.delete(a)
     s.commit()
+    events.publish(pid, "agent.updated", {"id": aid})
 
 
 @router.put("/projects/{pid}/agents-autonomy", response_model=list[AgentOut])
@@ -253,6 +264,7 @@ def set_assignee(pid: str, n: int, body: AssigneeIn, s: Session = Depends(get_se
 
 @router.post("/projects/{pid}/agents/{aid}/run", response_model=RunOut, status_code=202)
 def start_task(pid: str, aid: str, body: TaskIn, s: Session = Depends(get_session)):
+    access.legacy_only(s, pid)
     a = _agent(s, pid, aid)
     if body.task not in runtime.TASKS:
         raise HTTPException(422, f"task must be one of {', '.join(runtime.TASKS)}")
@@ -263,6 +275,7 @@ def start_task(pid: str, aid: str, body: TaskIn, s: Session = Depends(get_sessio
 @router.post("/projects/{pid}/chapters/{n}/tasks/{task}", response_model=RunOut, status_code=202)
 def start_chapter_task(pid: str, n: int, task: str, body: TaskIn | None = None, s: Session = Depends(get_session)):
     """Plan / Draft / Edit / Check buttons: the right agent for the chapter picks it up."""
+    access.legacy_only(s, pid)
     target = _run_base(_chapter(s, pid, n), body)
     if task not in runtime.TASKS:
         raise HTTPException(422, "Unknown task")
@@ -274,6 +287,7 @@ def start_chapter_task(pid: str, n: int, task: str, body: TaskIn | None = None, 
 
 @router.post("/projects/{pid}/chapters/{n}/pipeline", response_model=RunOut, status_code=202)
 def pipeline(pid: str, n: int, body: PipelineIn | None = None, s: Session = Depends(get_session)):
+    access.legacy_only(s, pid)
     target = _run_base(_chapter(s, pid, n), body)
     try:
         return run_out(runtime.start_pipeline(s, pid, n, body.steps if body else None, target_base=target))
@@ -299,7 +313,8 @@ def list_runs(pid: str, chapter: int | None = None, agent_id: str | None = None,
         q = q.where(Run.chapter == chapter)
     if agent_id:
         q = q.where(Run.agent_id == agent_id)
-    return [run_out(r) for r in s.exec(q.order_by(col(Run.created_at).desc()).limit(min(limit, 200))).all()]
+    protected = access.policy(s, pid) is not None
+    return [run_out(r, protected=protected) for r in s.exec(q.order_by(col(Run.created_at).desc()).limit(min(limit, 200))).all()]
 
 
 @router.get("/projects/{pid}/runs/{rid}", response_model=RunOut)
@@ -307,13 +322,14 @@ def read_run(pid: str, rid: str, s: Session = Depends(get_session)):
     r = s.get(Run, rid)
     if not r or r.project_id != pid:
         raise HTTPException(404, "Run not found")
-    return run_out(r)
+    return run_out(r, protected=access.policy(s, pid) is not None)
 
 
 @router.post("/projects/{pid}/runs/{rid}/retry", response_model=RunOut)
 def retry_run(pid: str, rid: str, s: Session = Depends(get_session)):
     """Re-submit a failed run with the same input. The new run continues from the old run's
     checkpoint when it saved one (a failed draft keeps its finished beats)."""
+    access.legacy_only(s, pid)
     r = s.get(Run, rid)
     if not r or r.project_id != pid:
         raise HTTPException(404, "Run not found")
@@ -337,7 +353,7 @@ def cancel_run(pid: str, rid: str, s: Session = Depends(get_session)):
         r = s.get(Run, rid)
         if r is None:
             raise HTTPException(404, "Run not found")
-    return run_out(r)
+    return run_out(r, protected=access.policy(s, pid) is not None)
 
 
 @router.get("/projects/{pid}/chapters/{n}/agent-status")
@@ -347,18 +363,21 @@ def chapter_status(pid: str, n: int, s: Session = Depends(get_session)):
     agents = {a.id: a for a in runtime.ensure_cast(s, pid)}
     runs = list(s.exec(select(Run).where(Run.project_id == pid, Run.chapter == n)
                        .order_by(col(Run.created_at).desc()).limit(60)).all())
+    protected = access.policy(s, pid) is not None
     stages = []
     for task in runtime.PIPELINE:
         r = next((x for x in runs if x.task == task or (task == "edit" and x.task == "revise")), None)
         a = (agents.get(r.agent_id) if r and r.agent_id else None) or runtime.pick_agent(s, pid, task, n)
         stages.append({"task": task, "agent_id": a.id if a else None, "agent_name": a.name if a else "",
                        "role": a.role if a else "", "status": r.status if r else "idle",
-                       "run_id": r.id if r else None, "error": r.error if r else "",
-                       "retryable": bool(r and r.status == "failed" and jobs.can_retry(r))})
+                       "run_id": r.id if r else None, "error": r.error if r and not protected else "",
+                       "retryable": bool(not protected and r and r.status == "failed" and jobs.can_retry(r))})
     t = runtime.chapter_thread(s, pid, n)
     obj = s.exec(select(Message).where(Message.thread_id == t.id, Message.intent == "objection")
                  .order_by(col(Message.created_at).desc())).first()
     last = next((r for r in runs if (r.output or {}).get("context")), None)
+    if protected:
+        last = obj = None
     c = (last.output or {}).get("context", {}) if last else {}
     return {
         "thread_id": t.id,

@@ -27,6 +27,7 @@ from sqlmodel import Session, col, select
 from .. import events
 from ..models import Connection, Memory
 from ..models.base import now
+from ..services import access
 
 KINDS = ("fact", "decision", "preference", "episode", "summary", "style", "research", "reflection")
 MAX_CANDIDATES = 500
@@ -96,10 +97,13 @@ def remember(session: Session, project_id: str, kind: str, content: str, agent_i
              chapter: int | None = None, source: str = "", importance: float = 0.5,
              pinned: bool = False, commit: bool = True, valid_from: int | None = None) -> Memory:
     content = (content or "").strip()
+    protected = access.policy(session, project_id)
+    if protected and agent_id:
+        access.active_agent(session, project_id, agent_id)
     m = Memory(project_id=project_id, agent_id=agent_id, kind=kind if kind in KINDS else "fact",
                content=content, chapter=chapter, source=source,
                importance=max(0.0, min(1.0, float(importance))), pinned=pinned,
-               embedding=_embed(session, content),
+               embedding=None if protected else _embed(session, content),
                valid_from_chapter=max(0, valid_from if valid_from is not None else (chapter or 0)))
     session.add(m)
     if commit:
@@ -194,6 +198,15 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
            as_of: int | None = None) -> list[Memory]:
     """Ranked memories. as_of is a chapter cut: only facts valid at that chapter
     are considered. None means the present (superseded facts are left out)."""
+    p = access.policy(session, project_id)
+    if p:
+        scope = access.scope_for(session, p, agent_id, chapter)
+        cands = access.memories(session, scope)
+        rules = [m for m in cands if access.mandatory(m)]
+        access.budget(query, *(m.content for m in rules))
+        optional = [m for m in cands if not access.mandatory(m)]
+        ranked = score_memories(optional, query, scope.time)
+        return rules + [m for _, m in ranked[:max(0, k - len(rules))]]
     stmt = select(Memory).where(Memory.project_id == project_id)
     if agent_id:
         stmt = stmt.where(or_(col(Memory.agent_id) == None, col(Memory.agent_id) == agent_id))  # noqa: E711

@@ -14,6 +14,7 @@ from ..db import get_session
 from ..importer.backup import RestoreError, build_backup, restore_backup
 from ..importer.parse import MAX_BYTES, ImportError_, ParsedBook, parse_manuscript
 from ..models import Chapter, ChapterVersion, Project
+from ..services import access
 from .projects import _out, get_project
 
 router = APIRouter(tags=["transfer"])
@@ -86,6 +87,7 @@ async def start_import(file: UploadFile = File(...), title: str | None = Form(No
 
 @router.get("/projects/{project_id}/backup")
 def backup(project_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     p = get_project(session, project_id)
     data = build_backup(session, project_id)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", p.title).strip("-").lower() or "book"

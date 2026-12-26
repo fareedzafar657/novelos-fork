@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import MemoryScreen from "@/components/agents/memory-screen";
+import { accessApi } from "@/lib/api/access";
 import { agentsApi } from "@/lib/api/agents";
 import { ApiError } from "@/lib/api";
 
@@ -9,6 +10,8 @@ function renderScreen() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={qc}><MemoryScreen projectId="p1" /></QueryClientProvider>);
 }
+
+beforeEach(() => { vi.spyOn(accessApi, "settings").mockResolvedValue({ protected: false }); });
 
 afterEach(() => { vi.restoreAllMocks(); });
 

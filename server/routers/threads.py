@@ -9,6 +9,7 @@ from sqlmodel import Session, col, select
 from ..agents import runtime
 from ..db import get_session
 from ..models import Message, Project, Thread
+from ..services import access
 
 router = APIRouter(tags=["threads"])
 
@@ -90,6 +91,9 @@ def list_messages(pid: str, tid: str, limit: int = 200, s: Session = Depends(get
     _thread(s, pid, tid)
     rows = s.exec(select(Message).where(col(Message.thread_id) == tid).order_by(col(Message.created_at).desc())
                   .limit(min(limit, 500))).all()
+    if access.policy(s, pid):
+        # Legacy generated replies are available to their owner for review in Access.
+        return [m_out(m) for m in reversed(rows) if m.sender == "author"]
     return [m_out(m) for m in reversed(rows)]
 
 
@@ -105,6 +109,7 @@ def post_message(pid: str, tid: str, body: MessageIn, s: Session = Depends(get_s
 
 @router.post("/projects/{pid}/threads/{tid}/messages/{mid}/actions/{action}")
 def message_action(pid: str, tid: str, mid: str, action: str, s: Session = Depends(get_session)):
+    access.legacy_only(s, pid)
     _thread(s, pid, tid)
     m = s.get(Message, mid)
     if not m or m.thread_id != tid:

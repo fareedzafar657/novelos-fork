@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlmodel import Session, col, select
 
 from ..models import Agent, Chapter, CodexEntry, Memory, PlotThread, Project
+from ..services import access
 from ..services.voice import get_style_guide
 from . import memory as mem
 
@@ -67,6 +68,8 @@ class ContextPack:
     user: str
     memories: list[Memory] = field(default_factory=list)
     codex: list[str] = field(default_factory=list)
+    resources: list[str] = field(default_factory=list)
+    revision: int | None = None
 
     @property
     def tokens(self) -> int:
@@ -109,6 +112,11 @@ def author_rulings(session: Session, project_id: str, agent_id: str | None) -> l
     so they bypass ranked recall and always reach every agent."""
     from sqlalchemy import or_
 
+    p = access.policy(session, project_id)
+    if p:
+        scope = access.scope_for(session, p, agent_id, None)
+        return [m for m in access.memories(session, scope) if access.mandatory(m)]
+
     rows = session.exec(
         select(Memory).where(
             Memory.project_id == project_id,
@@ -121,7 +129,12 @@ def author_rulings(session: Session, project_id: str, agent_id: str | None) -> l
 
 
 def build(session: Session, project_id: str, agent: Agent, task: str, chapter: int | None,
-          instruction: str = "", transcript: str = "", task_spec: str = "") -> ContextPack:
+          instruction: str = "", transcript: str = "", task_spec: str = "", *,
+          thread_id: str | None = None) -> ContextPack:
+    p = access.policy(session, project_id)
+    if p:
+        scope = access.scope_for(session, p, agent.id, chapter, task)
+        return access.protected_context(session, scope, task, chapter, instruction, agent.role, thread_id)
     project = session.get(Project, project_id)
     ch = None
     prev = None

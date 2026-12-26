@@ -20,6 +20,7 @@ from ..config import settings
 from ..db import get_session, session_scope
 from ..models import Chapter, CodexEntry, Connection, Project
 from ..models.audio_extra import AudioCast, AudioTrack, Pronunciation
+from ..services import access
 
 router = APIRouter(tags=["audio"])
 
@@ -186,6 +187,7 @@ class SampleIn(BaseModel):
 @router.post("/projects/{pid}/audio/sample")
 def sample(pid: str, body: SampleIn, session: Session = Depends(get_session)) -> Response:
     """A one- or two-sentence voice preview. Not saved."""
+    access.legacy_only(session, pid)
     p = _project(session, pid)
     text = body.text.strip() or (f"This is {p.title}. The orchard was quiet that morning, "
                                  "and the glass leaves caught the first of the light.")
@@ -264,6 +266,7 @@ class RenderIn(BaseModel):
 
 @router.post("/projects/{pid}/audio/chapters/{n}/render", status_code=202)
 def render_chapter(pid: str, n: int, body: RenderIn | None = None, session: Session = Depends(get_session)) -> dict:
+    access.legacy_only(session, pid)
     _project(session, pid)
     force = bool(body and body.force)
     ch = session.exec(select(Chapter).where(Chapter.project_id == pid, Chapter.number == n)).first()
@@ -311,7 +314,7 @@ def render_chapter(pid: str, n: int, body: RenderIn | None = None, session: Sess
 @router.get("/audio/{track_id}")
 def stream_track(track_id: str, request: Request, session: Session = Depends(get_session)) -> Response:
     t = session.get(AudioTrack, track_id)
-    if not t or not Path(t.path).exists():
+    if not t or access.policy(session, t.project_id) or not Path(t.path).exists():
         raise HTTPException(404, "Track not found")
     # Track files are immutable (name includes the content hash), so cache hard.
     headers = {"Cache-Control": "private, max-age=31536000, immutable", "Accept-Ranges": "bytes"}
@@ -349,6 +352,7 @@ def acx(pid: str, measure: bool = True, session: Session = Depends(get_session))
 
 @router.get("/projects/{pid}/audio/export")
 def export(pid: str, session: Session = Depends(get_session)) -> Response:
+    access.legacy_only(session, pid)
     p = _project(session, pid)
     latest = _latest(session, pid)
     titles = {c.number: c.title for c in session.exec(select(Chapter).where(Chapter.project_id == pid))}

@@ -10,6 +10,7 @@ from .. import events, imagegen, jobs
 from ..db import get_session, session_scope
 from ..models import CodexEntry, Connection, Project
 from ..publish import media as media_lib
+from ..services import access
 
 router = APIRouter(tags=["images"])
 
@@ -77,6 +78,7 @@ def draft_prompt(project_id: str, body: PromptIn, session: Session = Depends(get
 
 @router.post("/projects/{project_id}/images", status_code=202)
 def generate_image(project_id: str, body: GenerateIn, session: Session = Depends(get_session)) -> dict:
+    access.legacy_only(session, project_id)
     if not session.get(Project, project_id):
         raise HTTPException(404, "Project not found")
     conns = _connections(session)

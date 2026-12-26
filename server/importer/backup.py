@@ -6,6 +6,7 @@ Every table is classified in TABLE_CLASSES:
   project    belongs to one book: exported and restored, ids remapped.
   instance   machine-level settings (provider connections, role routing): exported without
              secrets, and on restore only added when the local instance lacks that key.
+  local      durable permissions and audit data. Portable archives cannot grant access.
   ephemeral  runs, rendered audio and continuity scan caches (derived, rebuilt on
              demand): never exported. A test fails when a new table is added without a class.
 
@@ -33,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
 
 from ..config import settings
+from ..models.access import ProjectAccess
 from ..models.agents import Agent, Memory, Message, Thread
 from ..models.audio_extra import AudioCast, AudioTrack, Pronunciation
 from ..models.base import new_id, now
@@ -69,12 +71,14 @@ FORMAT_VERSION = 2
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
 BOOK_JSON = "book.json"
 
-PROJECT, INSTANCE, EPHEMERAL = "project", "instance", "ephemeral"
+PROJECT, INSTANCE, EPHEMERAL, LOCAL = "project", "instance", "ephemeral", "local"
 
 # Every SQLModel table, by table name, with its class. tests/api/test_backup_tables.py fails
 # when a table is added to server/models without an entry here.
 TABLE_CLASSES: dict[str, str] = {
     "project": PROJECT,
+    "projectaccess": LOCAL,
+    "disclosure": LOCAL,
     "agent": PROJECT,
     "memory": PROJECT,
     "thread": PROJECT,
@@ -243,6 +247,8 @@ def build_backup(session: Session, project_id: str) -> bytes:
     p = session.get(Project, project_id)
     if p is None:
         raise ValueError("Project not found")
+    if session.exec(select(ProjectAccess).where(ProjectAccess.project_id == project_id)).first():
+        raise ValueError("Protected books require a policy-aware backup.")
     book: dict[str, Any] = {"format_version": FORMAT_VERSION, "exported_at": now().isoformat(),
                             "project": p.model_dump(mode="json"), **_rows(session, project_id)}
     buf = io.BytesIO()
@@ -355,6 +361,8 @@ def restore_backup(session: Session, data: bytes) -> Project:
     if not isinstance(pjson, dict) or not isinstance(pjson.get("id"), str) or not pjson["id"]:
         raise RestoreError("This backup has no valid project section")
     total_rows = 0
+    if book.get("access") or book.get("disclosures"):
+        raise RestoreError("Protected backups require a policy-aware restore.")
     for key, _model, _owner in TABLES:
         rows = book.get(key) or []
         if not isinstance(rows, list):

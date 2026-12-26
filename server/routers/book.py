@@ -28,6 +28,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
+from ..services import access
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
@@ -217,7 +218,7 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
     became_final = c.status == "final" and not was_final
     session.commit()
     events.publish(project_id, "chapter.updated", {"number": n, "id": result.id})
-    if became_final:
+    if became_final and not access.policy(session, project_id):
         reflect.schedule(project_id, n)
     return result
 

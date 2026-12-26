@@ -23,6 +23,7 @@ from . import events
 from .db import engine, session_scope
 from .models import Run
 from .models.base import now
+from .services import access
 
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-agent")
 
@@ -215,6 +216,13 @@ def _execute(run_id: str, project_id: str, fn: Callable[[str], dict]) -> None:
     events.publish(project_id, "run.updated", {"id": run_id, "status": "running"})
     try:
         check(run_id)
+        # Covers queued, retried and resumed work, including workers without an agent.
+        with Session(engine()) as s:
+            protected = access.policy(s, project_id) is not None
+        if protected:
+            _set(run_id, status="failed", error=access.UNAVAILABLE, finished_at=now())
+            events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
+            return
         out = fn(run_id) or {}
         _set(run_id, status="done", output=out, finished_at=now())
         events.publish(project_id, "run.updated", {"id": run_id, "status": "done"})

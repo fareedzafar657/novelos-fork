@@ -49,3 +49,11 @@ def check_provider(provider: str, known: Iterable[str] | None = None) -> str:
     if err:
         raise HTTPException(422, err)
     return (provider or "").strip()
+
+
+def check_project_dispatch(session, agent) -> None:
+    """No external or automatic route inherits a context-preview grant."""
+    from .services import access
+
+    if agent is not None and agent.project_id:
+        access.legacy_only(session, agent.project_id)

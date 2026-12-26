@@ -12,6 +12,7 @@ from ..agents import memory as mem
 from ..db import get_session
 from ..models import CodexEntry
 from ..models.codex_extra import CodexProposal
+from ..services import access
 from .projects import get_project
 
 # Mounted by `_codex_proposals_first.py`, which sorts before book.py so GET /codex/proposals
@@ -61,6 +62,7 @@ def list_proposals(project_id: str, session: Session = Depends(get_session)):
 
 @router.post(P, status_code=202)
 def find_proposals(project_id: str, body: ProposeIn | None = None, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     get_project(session, project_id)
     try:
         run = ex.propose(project_id, body.chapter if body else None)
@@ -71,6 +73,7 @@ def find_proposals(project_id: str, body: ProposeIn | None = None, session: Sess
 
 @router.post(P + "/{pid}/accept")
 def accept(project_id: str, pid: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     x = _get(session, project_id, pid)
     e = CodexEntry(project_id=project_id, kind=x.kind, name=x.name, summary=x.summary,
                    first_chapter=x.first_chapter, last_chapter=x.first_chapter)

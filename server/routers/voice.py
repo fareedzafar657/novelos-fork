@@ -13,6 +13,7 @@ from .. import events, jobs
 from ..db import get_session
 from ..models import Chapter, Project, VoiceProfile, VoiceSample
 from ..models.base import now
+from ..services import access
 from ..voice import learn as learn_mod
 from ..voice.analyze import burrows_delta, compute_traits, match
 from ..voice.ingest import MAX_UPLOAD_BYTES, clean, read_upload
@@ -183,6 +184,7 @@ def patch_profile(project_id: str, body: ProfilePatch, session: Session = Depend
 
 @router.post("/projects/{project_id}/voice/learn", status_code=202)
 def learn_voice(project_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     _project(session, project_id)
     if not session.exec(select(VoiceSample.id).where(VoiceSample.project_id == project_id)).first():
         raise HTTPException(400, "Add at least one writing sample first.")

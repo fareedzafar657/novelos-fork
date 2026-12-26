@@ -32,7 +32,8 @@ class Agent(SQLModel, table=True):
 class Memory(SQLModel, table=True):
     """Long-term agent memory.
 
-    agent_id NULL means shared project memory every agent can recall.
+    Only legacy books infer sharing from a NULL agent_id. Protected books
+    require explicit, content-bound grants from their studio owner.
     kind: fact (canon), decision (author ruling), preference (how the author
     likes things), episode (what happened in a run), summary (chapter recap),
     style (voice observation), research (cited finding).
@@ -43,7 +44,7 @@ class Memory(SQLModel, table=True):
 
     id: str = id_field()
     project_id: str = fk("project")
-    # Deleting an agent keeps its memories: they become shared project memory (agent_id NULL).
+    # Agent retirement clears attribution. Protected access never depends on this FK alone.
     agent_id: str | None = Field(default=None, foreign_key="agent.id", index=True, nullable=True,
                                     ondelete="SET NULL")
     kind: str = Field(index=True)

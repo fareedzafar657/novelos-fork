@@ -17,6 +17,7 @@ from ..publish import cover as cv
 from ..publish import has_pillow, has_reportlab, marketing
 from ..publish import media as media_store
 from ..publish.releases import STORES, get_metadata, overview
+from ..services import access
 from .projects import get_project
 
 router = APIRouter(tags=["publish"])
@@ -205,6 +206,7 @@ def cover_preflight(project_id: str, cover_id: str, session: Session = Depends(g
 @router.get("/projects/{project_id}/covers/{cover_id}/export")
 def export_cover(project_id: str, cover_id: str, kind: str = "pdf", session: Session = Depends(get_session)):
     """kind=pdf: print-ready full wrap. kind=jpg: ebook front 1600x2560 (or 2400x2400 for audiobook)."""
+    access.legacy_only(session, project_id)
     p = get_project(session, project_id)
     c = _get_cover(session, project_id, cover_id)
     m = session.get(Media, c.front_media_id) if c.front_media_id else None
@@ -235,6 +237,7 @@ def export_cover(project_id: str, cover_id: str, kind: str = "pdf", session: Ses
 
 @router.post("/projects/{project_id}/cover/concepts", status_code=202)
 def cover_concepts(project_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     get_project(session, project_id)
     run = jobs.submit(project_id, "cover_concepts", marketing.generate_concepts(project_id))
     return {"run_id": run.id, "status": run.status}
@@ -346,6 +349,7 @@ def update_release(project_id: str, store: str, body: ReleasePatch, session: Ses
 
 @router.get("/projects/{project_id}/compile")
 def compile_book(project_id: str, format: str = "epub", session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     p = get_project(session, project_id)
     if format not in compiler.FORMATS:
         raise HTTPException(422, f"format must be one of {', '.join(compiler.FORMATS)}")
@@ -369,6 +373,7 @@ def _asset_out(a: MarketingAsset) -> dict:
 
 @router.post("/projects/{project_id}/marketing", status_code=202)
 def run_marketing(project_id: str, body: MarketingIn, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     get_project(session, project_id)
     kinds = list(dict.fromkeys(body.kinds))
     bad = [k for k in kinds if k not in marketing.KINDS]

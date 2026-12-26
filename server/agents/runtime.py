@@ -33,6 +33,7 @@ from ..models import (
     Thread,
 )
 from ..models.base import now
+from ..services import access
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import claim
@@ -192,6 +193,10 @@ def parse_mentions(agents: list[Agent], body: str) -> list[Agent]:
 
 
 def transcript(session: Session, thread_id: str, limit: int = 12) -> str:
+    thread = session.get(Thread, thread_id)
+    if thread and access.policy(session, thread.project_id):
+        # A legacy transcript has no verified audience. Scoped context loads reviewed rows by ID.
+        return ""
     msgs = list(session.exec(select(Message).where(Message.thread_id == thread_id)
                              .order_by(col(Message.created_at).desc()).limit(limit)).all())[::-1]
     names = {}
@@ -851,6 +856,8 @@ def _handoff(s: Session, project_id: str, thread_id: str | None, src: Agent, tar
 def author_message(session: Session, project_id: str, thread: Thread, body: str) -> tuple[Message, list[Run]]:
     agents = [a for a in ensure_cast(session, project_id) if a.enabled]
     mentioned = parse_mentions(agents, body)
+    if mentioned:
+        access.legacy_only(session, project_id)
     msg = post(session, project_id, thread.id, "author", body, intent="question" if mentioned else "note",
                recipients=[a.id for a in mentioned])
     runs = [run_task(project_id, a.id, "chat", thread.chapter, body, thread_id=thread.id, hops=0) for a in mentioned]

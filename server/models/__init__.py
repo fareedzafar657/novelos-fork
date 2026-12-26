@@ -1,5 +1,6 @@
 """All tables. Importing this module registers them with SQLModel.metadata."""
 
+from .access import Disclosure, ProjectAccess
 from .agents import Agent, Memory, Message, Run, Thread
 from .book import (
     Chapter,
@@ -32,11 +33,13 @@ __all__ = [
     "Connection",
     "ContinuityExemption",
     "CoverDesign",
+    "Disclosure",
     "Media",
     "Memory",
     "Message",
     "PlotThread",
     "Project",
+    "ProjectAccess",
     "Release",
     "ResearchSource",
     "ResearchTask",
