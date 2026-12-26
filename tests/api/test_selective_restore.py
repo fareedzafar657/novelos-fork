@@ -129,3 +129,9 @@ def test_reject_destination_inside_working_data(client, project, tmp_path, desti
     monkeypatch.setenv("NOVEL_OS_BACKUP_DIR", str(tmp_path / "media"))
     assert client.post(URL + "/backup").status_code == 409
     assert not policy._queue().exists()
+
+
+def test_empty_workspace_still_requires_a_book_or_a_universe_release(client, destination):
+    result = client.post(URL + "/backup")
+    assert result.status_code == 409
+    assert not list(destination.glob("*.nosbackup"))

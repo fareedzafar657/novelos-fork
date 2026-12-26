@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/toast";
 import { projectsApi, qk, type Project } from "@/lib/api";
 import { universes, type Detail, type Template } from "@/lib/api/universes";
 import naruto from "./naruto.json";
+import { RuleBuilder, PinnedReview } from "./rule-builder";
 import { SchemaEditor } from "./schema-editor";
 
 const blank: Template = { format_version: 1, name: "", description: "", aliases: [] };
@@ -49,6 +50,12 @@ export function UniverseManager() {
       toast("Saved " + row.config.name + " v" + row.number, "success");
     },
   });
+  async function published(row: Detail) {
+    client.setQueryData([...key, row.id], row);
+    await client.invalidateQueries({ queryKey: key, exact: true });
+    select(row.id);
+    toast("Published v" + row.number + ". Existing books kept their releases.", "success");
+  }
   return <Page>
     <PageHeader eyebrow="Workspace" title="Universes"
       description="Build a shared reference library. Each book can stay standalone or use one specific release." />
@@ -98,12 +105,9 @@ export function UniverseManager() {
             </div>
           </section>
           <SchemaEditor key={"structure-" + current.id} release={current} releases={releases.filter(r => r.universe_id === current.universe_id)}
-            saved={async row => {
-              client.setQueryData([...key, row.id], row);
-              await client.invalidateQueries({ queryKey: key, exact: true });
-              select(row.id);
-              toast("Published structure v" + row.number + ". Existing books kept their releases.", "success");
-            }} />
+            saved={published} />
+          <RuleBuilder key={"rules-" + current.id} id={current.id}
+            latest={latest.some(r => r.id === current.id)} saved={published} />
           {books.isError && <p role="alert">Could not load books.</p>}
           {books.data && <Membership key={current.id} books={books.data} initial={book?.id} release={current}
             select={select} />}
@@ -180,6 +184,7 @@ function Decision({ book, release, select }: { book: Project; release: Detail; s
     <Button variant="secondary" onClick={() => select(pin.release_id)}>Open linked release</Button>
   </>;
   return <>
+    {pin && <PinnedReview project={book.id} number={pin.number} />}
     {pin && <form className="space-y-2" onSubmit={e => { e.preventDefault(); lookup.mutate(); }}>
       <label className="block">Look up an alias in {pin.name} v{pin.number}
         <input required className={field} maxLength={120} value={alias} onChange={e => { lookup.reset(); setAlias(e.target.value); }} />

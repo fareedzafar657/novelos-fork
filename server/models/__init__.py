@@ -23,7 +23,7 @@ from .studio import (
     VoiceProfile,
     VoiceSample,
 )
-from .universe_schema import UniverseSnapshot
+from .universe_schema import UniverseRuleSet, UniverseSnapshot
 from .universes import Universe, UniverseMembership, UniverseRelease
 from .usage import DispatchAttempt, DispatchConfig
 
@@ -55,6 +55,7 @@ __all__ = [
     "Universe",
     "UniverseMembership",
     "UniverseRelease",
+    "UniverseRuleSet",
     "UniverseSnapshot",
     "VoiceProfile",
     "VoiceSample",

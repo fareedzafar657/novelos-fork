@@ -14,6 +14,11 @@ class UniverseSnapshot(SQLModel, table=True):
     records: list = json_field([])
 
 
+class UniverseRuleSet(SQLModel, table=True):
+    release_id: str = ColumnField(primary_key=True, foreign_key="universerelease.id")
+    rules: list = json_field([])
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 

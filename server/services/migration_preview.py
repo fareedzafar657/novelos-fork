@@ -92,7 +92,7 @@ def _inventory(source: Connection, media: Path) -> dict[str, Any]:
     if counts.get("betareader"):
         warnings.append("Reader tokens are replaced in the rehearsal.")
     blockers = []
-    if not counts["project"]:
+    if not counts["project"] and not (counts.get("universe") and counts.get("universerelease")):
         blockers.append("Empty workspace. Verify the snapshot identity.")
     if revision != head or tables != set(TABLE_CLASSES) | {"alembic_version"}:
         blockers.append("Schema differs from this build. Upgrade a separate copy and review extra tables first.")

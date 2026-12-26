@@ -19,7 +19,7 @@ export const newKey = () => "u" + Array.from(crypto.getRandomValues(new Uint8Arr
 export const grid = "grid gap-3 sm:grid-cols-2";
 export const card = "space-y-3 rounded-lg border border-rule bg-paper p-3";
 
-function ValueInput({ attr, value, set, entries, label }: {
+export function ValueInput({ attr, value, set, entries, label }: {
   attr: Attribute; value?: Scalar; set: (v?: Scalar) => void; entries: Entry[]; label: string;
 }) {
   if (attr.kind === "reference")

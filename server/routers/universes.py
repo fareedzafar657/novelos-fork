@@ -14,7 +14,7 @@ from sqlmodel import Session, col, func, select
 from .. import events
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Project, Universe, UniverseMembership, UniverseRelease
-from ..models.universe_schema import Structure, UniverseSnapshot
+from ..models.universe_schema import Structure, UniverseRuleSet, UniverseSnapshot
 from ..services.schema_changes import compile_structure
 from .projects import get_project
 
@@ -133,16 +133,23 @@ def snapshot(s: Session, key: str) -> list:
     return saved.records if saved else []
 
 
-def publish(s: Session, current: UniverseRelease, config: dict, records: list) -> UniverseRelease:
+def publish(s: Session, current: UniverseRelease, config: dict, records: list,
+            rules: list | None = None) -> UniverseRelease:
+    if rules is None:
+        previous = s.get(UniverseRuleSet, current.id)
+        rules = previous.rules if previous else []
     row = UniverseRelease(universe_id=current.universe_id, number=current.number + 1, config=config)
     s.add(row)
-    if records:
+    if records or rules:
         try:
             s.flush()
         except IntegrityError as exc:
             s.rollback()
             raise HTTPException(409, "A newer release exists. Review it before saving.") from exc
-        s.add(UniverseSnapshot(release_id=row.id, records=records))
+        if records:
+            s.add(UniverseSnapshot(release_id=row.id, records=records))
+        if rules:
+            s.add(UniverseRuleSet(release_id=row.id, rules=rules))
     _commit(s)
     s.refresh(row)
     return row

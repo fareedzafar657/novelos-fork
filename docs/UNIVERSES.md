@@ -50,3 +50,22 @@ Optional AI mapping sends field keys, labels and types through a selected agent 
 Exported templates include category and field definitions. Record values and their evidence stay in the workspace. Encrypted workspace recovery includes the release snapshots. Revision `d701b42c61ad` adds the snapshot table. Downgrade refuses to discard populated structures.
 
 This editor supports up to 40 categories, 64 direct fields per category, 128 fields including inherited fields, 500 records per release and 1,000 selected mappings per preview. The preview lists up to 200 evidence suggestions. Use manual mappings for additional choices. This is a structured authoring tool. Bulk source ingestion and evidence adjudication are separate workflows.
+
+## Rules and scenarios
+
+Open **Rules and scenarios** for the latest release. Publish a category with fields first. Rules check typed universe records and temporary inputs. They do not infer facts from manuscript prose.
+
+1. Choose **Add rule**. Give the rule a title, description and category. Subtypes inherit the rule. Select a strength and maximum severity.
+2. Under **When all match**, add the conditions that make the rule applicable. An empty trigger applies throughout the selected category.
+3. Choose **Require at least one match** for alternative prerequisites or **Forbid any match** for prohibitions. Add comparisons against literal values. Numeric fields support ordering. Other types support equality and inequality. Relationship values identify records in this release.
+4. Add individual exceptions with reasons. A matching exception explains why the rule was waived. An unknown trigger or possible exception keeps the decision unresolved. Missing alternatives also stay unresolved unless a known match decides the outcome.
+5. Choose **Preview rules** to evaluate saved records. Optionally select a **Temporary scenario**, enter test values and preview again. Calculated fields come from the structure. The scenario is discarded after testing.
+6. Resolve blocking conflicts before publication. Editing the draft or scenario invalidates its preview. **Publish rules** saves the complete draft in a new release. Older releases remain available from the release selector. Under **Book membership**, choose a linked book to check records against its own pin.
+
+For example, a device can require charge above zero while running. An emergency bypass can waive that requirement. With charge zero and the bypass off, a strict rule reports a violation. A tendency reports a deviation at most at warning level. Speculation produces an informational hypothesis. With an unknown bypass the result is unresolved.
+
+Conflict checks cover direct opposing requirements and prohibitions, incompatible individual comparisons and contradictory numeric bounds. They compare matching scopes and triggers or overlapping applicability demonstrated by records or a scenario. They do not prove consistency for every possible combination of inputs. Only conflicts between strict rules block publication.
+
+**Propose a rule with AI** sends the description and category and field metadata through an eligible agent on a book pinned to this release. Keep private information out of the description. No stored record values, source notes or manuscripts enter this prompt. Existing provider permissions and spending checks apply. Inspect the editable proposal before publication. Author text and model responses cannot supply executable expressions.
+
+A release supports 64 rules with up to eight triggers, eight alternatives and eight exceptions per rule. Draft edits are local to the open editor. Published rules follow terminology and compatible structure changes. Before removing a field that a rule depends on, revise or retire the rule. Workspace backups include published rules. Template exports and portable book ZIPs omit them. Migration `e271bef22c18` adds the rule table and refuses downgrade if it contains saved rules.

@@ -86,6 +86,7 @@ TABLE_CLASSES: dict[str, str] = {
     "universe": LOCAL,
     "universerelease": LOCAL,
     "universesnapshot": LOCAL,
+    "universeruleset": LOCAL,
     "universemembership": LOCAL,
     "agent": PROJECT,
     "memory": PROJECT,

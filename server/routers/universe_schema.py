@@ -11,7 +11,7 @@ from .. import llm
 from ..db import get_session
 from ..models import Agent, Project, UniverseMembership, UniverseRelease
 from ..models.universe_schema import Key, Proposal, Strict, Structure
-from ..services import access, schema_changes
+from ..services import access, schema_changes, universe_rules
 from .universes import _membership, _release, private, publish, snapshot
 
 router = APIRouter(prefix="/universes/releases/{key}/structure", tags=["universes"], dependencies=[Depends(private)])
@@ -63,6 +63,12 @@ def _plan(s: Session, key: str, request: Review) -> tuple[UniverseRelease, dict]
     original = [r for r in prior.records if not request.rollback_to or r.key not in archived]
     try:
         report = schema_changes.preview(prior.structure, original, draft)
+        rules = universe_rules.stored(s, key)
+        if rules:
+            candidate = Proposal(structure=draft.structure, records=report["records"])
+            checks = universe_rules.evaluate(candidate.structure, candidate.records, rules)
+            if any(pair["blocking"] for pair in checks["conflicts"]):
+                raise ValueError("This change makes strict rules conflict. Review the rules first.")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     pins = s.exec(select(Project, UniverseMembership, UniverseRelease)
