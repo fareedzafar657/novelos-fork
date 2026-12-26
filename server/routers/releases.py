@@ -240,16 +240,7 @@ def impact(pid: str, s: Session = Depends(get_session)):
     uid = base.universe_id
     head = latest(s, uid)
     rows = rr.live(s, rr.originals(s, uid))
-    before = rr.projection(rows, rr.manifest(s, base.id), prefs)
-    versions: dict[str, dict] = {}
-    for fid, version in prefs.get("selective", {}).items():
-        if version not in versions:
-            versions[version] = rr.projection(rows, rr.manifest(s, version), prefs)
-        value = versions[version].get(fid)
-        if value:
-            before[fid] = value
-        else:
-            before.pop(fid, None)
+    before = rr.book_facts(s, rows, base.id, prefs)
     after = rr.projection(rows, rr.manifest(s, head.id), prefs)
     # A template or schema change needs the existing full link preview.
     compatible = True

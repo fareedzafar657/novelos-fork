@@ -93,6 +93,11 @@ def _detail(session: Session, t: ResearchTask) -> TaskDetail:
 
 
 def _clear(session: Session, t: ResearchTask) -> None:
+    from ..services.story_evidence import records
+
+    for row in records(session, t.project_id):
+        if row.data["source"] == f"research:{t.id}" and not row.memory_id:
+            session.delete(row)
     for s in session.exec(select(ResearchSource).where(ResearchSource.task_id == t.id)).all():
         session.delete(s)
     for m in session.exec(select(Memory).where(Memory.source == f"research:{t.id}")).all():

@@ -22,6 +22,7 @@ from .. import events, jobs, llm
 from ..db import engine, session_scope
 from ..models import Agent, Chapter, CodexEntry, Run
 from ..models.codex_extra import CodexProposal
+from ..services import story_evidence as story
 from . import context
 
 SYNC = False  # tests flip this to run jobs inline
@@ -180,6 +181,8 @@ def _work(project_id: str, chapter: int | None, agent_id: str) -> Callable[[str]
             if agent is None:
                 raise ValueError("Agent not found")
             texts = chapters_text(s, project_id, chapter)
+            original = {c.number: c for c in s.exec(select(Chapter).where(Chapter.project_id == project_id))
+                        if c.number in texts and c.text == texts[c.number]}
             pack = context.build(s, project_id, agent, "plan", chapter, instruction="Codex extraction",
                                  task_spec=TASK_SPEC)
             listing = "\n".join(
@@ -199,7 +202,15 @@ def _work(project_id: str, chapter: int | None, agent_id: str) -> Callable[[str]
             known = known_names(s, project_id)
             items = [d for d in items if norm(d["name"]) not in known]
             for d in items:
-                s.add(CodexProposal(project_id=project_id, **d))
+                proposal = CodexProposal(project_id=project_id, **d)
+                s.add(proposal)
+                ch = original.get(proposal.first_chapter or 0)
+                quote = proposal.evidence
+                if quote and (not ch or quote not in ch.text):
+                    ch = next((c for c in original.values() if quote in c.text), None)
+                refs = [story.extracted(ch, quote or proposal.name)] if ch else []
+                story.capture(s, project_id, story.codex_text(proposal), "codex", "proposal:" + proposal.id,
+                              proposal.first_chapter, refs, approved=False)
         events.publish(project_id, "codex.updated", {"proposals": len(items)})
         return {"candidates": len(cands), "proposals": len(items)}
     return fn

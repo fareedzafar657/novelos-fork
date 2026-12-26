@@ -27,7 +27,7 @@ from sqlmodel import Session, col, select
 from .. import events
 from ..models import Connection, Memory
 from ..models.base import now
-from ..services import access
+from ..services import access, story_evidence
 from ..services import dispatch_policy as dispatch
 
 KINDS = ("fact", "decision", "preference", "episode", "summary", "style", "research", "reflection")
@@ -219,7 +219,8 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
         optional = [m for m in cands if not access.mandatory(m)]
         ranked = score_memories(optional, query, scope.time)
         return rules + [m for _, m in ranked[:max(0, k - len(rules))]]
-    stmt = select(Memory).where(Memory.project_id == project_id)
+    stmt = select(Memory).where(Memory.project_id == project_id,
+                                col(Memory.id).not_in(story_evidence.unavailable(session, project_id, as_of if as_of is not None else chapter)))
     if agent_id:
         stmt = stmt.where(or_(col(Memory.agent_id) == None, col(Memory.agent_id) == agent_id))  # noqa: E711
     else:

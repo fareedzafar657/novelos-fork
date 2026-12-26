@@ -26,7 +26,7 @@ from . import auth
 from .db import engine, init_db
 from .models import Chapter, ChapterVersion, CodexEntry, Memory, PlotThread, Project
 from .models.base import now
-from .services import access
+from .services import access, story_evidence
 from .services.book import snapshot
 from .services.continuity import continuity_findings
 from .services.revisions import WriteGuard, guard, receipt
@@ -238,7 +238,8 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
                 access.record(s, p, "mcp", "mcp", ["memory:" + m.id for m in picked])
                 s.commit()
                 return result
-            stmt = select(Memory).where(Memory.project_id == project_id)
+            stmt = select(Memory).where(Memory.project_id == project_id,
+                                        col(Memory.id).not_in(story_evidence.unavailable(s, project_id)))
             if terms:
                 stmt = stmt.where(or_(*[col(Memory.content).icontains(t) for t in terms]))
             rows = s.exec(stmt).all()
@@ -250,14 +251,15 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
     @mcp.tool()
     def remember(project_id: str, content: str, kind: str = "fact", chapter: int | None = None,
                  importance: float = 0.6) -> dict[str, Any]:
-        """Record a new fact or decision in shared memory so every agent can recall it."""
+        """Propose a story observation for local author review."""
         with Session(engine()) as s:
             _project(s, project_id)
-            m = Memory(project_id=project_id, agent_id=None, kind=kind, content=content, chapter=chapter,
-                       source="mcp", importance=importance)
-            s.add(m)
+            data = story_evidence.Candidate(content=content, time=chapter or 0, category="idea",
+                                            conclusion="unknown", explanation="External suggestion · " + kind)
+            row = story_evidence.stage(s, project_id, data.model_dump(), "mcp", [], source="mcp",
+                                       importance=min(1, max(0, importance)), approved=False)
             s.commit()
-            return {"ok": True, "id": m.id}
+            return {"ok": True, "id": row.id, "status": "pending"}
 
     @mcp.tool()
     def run_continuity(project_id: str, chapter: int | None = None) -> dict[str, Any]:

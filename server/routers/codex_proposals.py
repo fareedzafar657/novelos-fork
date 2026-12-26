@@ -8,11 +8,11 @@ from sqlmodel import Session, col, select
 
 from .. import events
 from ..agents import extract as ex
-from ..agents import memory as mem
 from ..db import get_session
 from ..models import CodexEntry
 from ..models.codex_extra import CodexProposal
 from ..services import access
+from ..services import story_evidence as story
 from .projects import get_project
 
 # Mounted by `_codex_proposals_first.py`, which sorts before book.py so GET /codex/proposals
@@ -80,11 +80,9 @@ def accept(project_id: str, pid: str, session: Session = Depends(get_session)):
     x.status = "accepted"
     session.add(e)
     session.add(x)
+    story.codex_decision(session, x, e.id)
     session.commit()
     session.refresh(e)
-    fact = f"{x.name} ({x.kind})" + (f": {x.summary}" if x.summary else "")
-    mem.remember(session, project_id, kind="fact", content=fact, chapter=x.first_chapter,
-                 source=f"codex:{e.id}", importance=0.6)
     events.publish(project_id, "codex.updated", {"id": e.id, "accepted": pid})
     events.publish(project_id, "memory.updated", {"source": f"codex:{e.id}"})
     return {"proposal": _out(x), "entry": e.model_dump(mode="json")}
@@ -93,6 +91,7 @@ def accept(project_id: str, pid: str, session: Session = Depends(get_session)):
 @router.post(P + "/{pid}/dismiss", response_model=ProposalOut)
 def dismiss(project_id: str, pid: str, session: Session = Depends(get_session)):
     x = _get(session, project_id, pid)
+    story.codex_decision(session, x, None)
     x.status = "dismissed"  # the row stays, so the name is never proposed again
     session.add(x)
     session.commit()

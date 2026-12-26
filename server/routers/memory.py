@@ -10,7 +10,7 @@ from .. import events
 from ..agents import memory as mem
 from ..db import get_session
 from ..models import Memory, Project
-from ..services import access
+from ..services import access, story_evidence
 
 router = APIRouter(tags=["memory"])
 
@@ -83,6 +83,7 @@ def list_memory(pid: str, kind: str | None = None, agent_id: str | None = None, 
     p = access.policy(s, pid)
     stmt = select(Memory).where(Memory.project_id == pid)
     if state == "current":
+        stmt = stmt.where(col(Memory.id).not_in(story_evidence.unavailable(s, pid)))
         stmt = stmt.where(Memory.valid_to_chapter == None)  # noqa: E711
     elif state == "superseded":
         stmt = stmt.where(Memory.valid_to_chapter != None)  # noqa: E711
@@ -147,6 +148,8 @@ def recall(pid: str, body: dict, s: Session = Depends(get_session)):
 def update_memory(pid: str, mid: str, body: MemoryPatch, s: Session = Depends(get_session)):
     m = _get(s, pid, mid)
     data = body.model_dump(exclude_unset=True)
+    if set(data) - {"pinned", "importance"} and any(r.memory_id == mid for r in story_evidence.records(s, pid)):
+        raise HTTPException(409, "Revise this assertion in Story evidence to keep its provenance.")
     if access.policy(s, pid) and data.get("agent_id"):
         access.active_agent(s, pid, data["agent_id"])
     if "importance" in data and data["importance"] is not None:

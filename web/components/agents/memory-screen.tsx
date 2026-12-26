@@ -16,6 +16,7 @@ import { agentKeys, agentsApi, MEMORY_KINDS, type Agent, type Memory, type Memor
 import { friendlyError } from "@/lib/errors";
 import { AccessPanel, useAccess } from "./access-panel";
 import { AgentGlyph } from "./agent-icon";
+import { StoryReview } from "./story-review";
 
 const KIND_LABEL: Record<MemoryKind, string> = {
   fact: "Facts", decision: "Your decisions", preference: "Your preferences", style: "Style notes",
@@ -171,6 +172,8 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
       />
 
       <AccessPanel key={projectId} id={projectId} agents={agents.data ?? []} />
+
+      {!agentFilter && <StoryReview key={"story-" + projectId} pid={projectId} />}
 
       {adding && (
         <form className="mt-8 grid gap-4 rounded-[16px] bg-sheet p-5 sm:grid-cols-[160px_1fr_160px_100px]"

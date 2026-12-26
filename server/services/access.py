@@ -145,7 +145,10 @@ def memories(s: Session, scope: Scope) -> list[Memory]:
     # Filter before ranking, limits, scoring, embedding and metadata generation.
     rows = s.exec(select(Memory).where(Memory.project_id == scope.policy.project_id)
                   .order_by(col(Memory.pinned).desc(), col(Memory.created_at).desc(), col(Memory.id))).all()
-    return [m for m in rows if scope.permits("memory", m)]
+    from .story_evidence import unavailable
+
+    hidden = unavailable(s, scope.policy.project_id)
+    return [m for m in rows if m.id not in hidden and scope.permits("memory", m)]
 
 
 def mandatory(m: Memory) -> bool:

@@ -35,6 +35,7 @@ from ..models import (
 from ..models.base import now
 from ..services import access, review_policy
 from ..services import book as svc
+from ..services import story_evidence as story
 from ..services.continuity import continuity_findings
 from ..services.revisions import claim
 from . import context as ctx
@@ -394,9 +395,11 @@ def _commit_draft(s: Session, run_id: str, ch: Chapter, prose: str, agent: Agent
         ch.text, ch.word_count, ch.status, ch.doc = prose, len(prose.split()), "drafted", {}
         if before_v is not None:  # the replaced text is kept; on a conflict it was never replaced
             s.add(before_v)
+        if fact_mode == "auto":
+            story.scan(s, ch)
         for f in facts if fact_mode == "auto" else []:
-            mem.remember(s, ch.project_id, "fact", f, chapter=ch.number, source=f"chapter:{ch.number}",
-                         importance=0.6, commit=False)
+            story.capture(s, ch.project_id, f, "draft", f"chapter:{ch.number}", ch.number,
+                          [story.extracted(ch, f)])
     else:
         draft_v.note = CONFLICT_NOTE if mode == "auto" else "Awaiting author approval"
     run = s.get(Run, run_id)
@@ -997,9 +1000,11 @@ def _execute_action(session: Session, project_id: str, msg: Message, action: str
             raise ValueError("Story fact approval unavailable.")
         draft = source.checkpoint["draft"]
         source.checkpoint = {**source.checkpoint, "draft": {**draft, "finished": {**finished, "approved": True}}}
+        if ch is None:
+            raise ValueError("The reviewed chapter is unavailable.")
         for fact in spec["facts"]:
-            mem.remember(session, project_id, "fact", fact, chapter=chapter, source=f"message:{msg.id}",
-                         importance=0.6, commit=False)
+            story.capture(session, project_id, fact, "draft", f"message:{msg.id}", chapter,
+                          [story.extracted(ch, fact)], approved=True)
         session.commit()
         note = "Saved the approved story facts."
     elif action == "run":

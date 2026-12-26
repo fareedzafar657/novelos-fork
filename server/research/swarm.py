@@ -28,10 +28,11 @@ from sqlmodel import Session, col, select
 
 from .. import events, jobs, llm
 from ..db import engine, session_scope
-from ..models import Memory, Project, ResearchSource, ResearchTask
+from ..models import Project, ResearchSource, ResearchTask
 from ..models.base import now
 from ..services import dispatch_policy as dispatch
 from ..services import provider_capabilities
+from ..services import story_evidence as story
 from . import browser
 from . import search as search_mod
 
@@ -325,12 +326,12 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
         if not t or t.status == "cancelled":
             raise Cancelled()
         for f in findings:
-            s.add(ResearchSource(task_id=task_id, url=f["url"], title=f["title"][:300],
-                                 excerpt=f["excerpt"], note=f["claim"], reliability=f["reliability"]))
-            if f["reliability"] >= MEMORY_THRESHOLD:
-                s.add(Memory(project_id=pid, agent_id=None, kind="research", chapter=chapter,
-                             content=f"{f['claim']} (source: {domain(f['url'])})",
-                             source=f"research:{task_id}", importance=f["reliability"]))
+            item = ResearchSource(task_id=task_id, url=f["url"], title=f["title"][:300],
+                                  excerpt=f["excerpt"], note=f["claim"], reliability=f["reliability"])
+            s.add(item)
+            story.capture(s, pid, f"{item.note} (source: {domain(item.url)})", "research",
+                          f"research:{task_id}", chapter, [story.research_ref(item)], kind="research",
+                          importance=item.reliability, approved=False if item.reliability < MEMORY_THRESHOLD else None)
         t.summary = summary
         t.status = "done"
         domains = len({domain(f["url"]) for f in findings})

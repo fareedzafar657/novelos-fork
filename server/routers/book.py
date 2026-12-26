@@ -28,7 +28,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access, retention
+from ..services import access, retention, story_evidence
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
@@ -168,6 +168,7 @@ def create_chapter(project_id: str, body: ChapterIn, session: Session = Depends(
     c = Chapter(project_id=project_id, number=(last.number + 1) if last else 1,
                 word_count=svc.word_count(body.text), **data)
     session.add(c)
+    story_evidence.scan(session, c)
     _touch(session, project_id)
     session.commit()
     session.refresh(c)
@@ -200,6 +201,7 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
             v = None
         setattr(c, k, v)
     if "text" in data:
+        story_evidence.scan(session, c)
         c.word_count = svc.word_count(c.text)
         if c.status == "planned" and c.word_count > 0:
             c.status = "drafting"

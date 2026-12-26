@@ -231,3 +231,17 @@ def attach(s: Session, old: UniverseRelease, new: UniverseRelease, rules: list, 
             save_book(s, pid, old.universe_id, prefs, "automatic", "Following approved corrections",
                       before=old.id, after=new.id)
     return affected
+
+
+def book_facts(s: Session, rows: dict, key: str, prefs: dict) -> dict:
+    before = projection(rows, manifest(s, key), prefs)
+    versions: dict[str, dict] = {}
+    for fid, version in prefs.get("selective", {}).items():
+        if version not in versions:
+            versions[version] = projection(rows, manifest(s, version), prefs)
+        value = versions[version].get(fid)
+        if value:
+            before[fid] = value
+        else:
+            before.pop(fid, None)
+    return before

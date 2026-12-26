@@ -16,6 +16,7 @@ from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
 from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
 from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
+from .story_state import StoryPolicy, StoryRecord
 from .studio import (
     BookMetadata,
     Connection,
@@ -62,6 +63,8 @@ __all__ = [
     "SourceAsset",
     "SourcePreview",
     "SourceReceipt",
+    "StoryPolicy",
+    "StoryRecord",
     "Thread",
     "Translation",
     "Universe",

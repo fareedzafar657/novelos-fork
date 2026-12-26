@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 from .. import jobs, llm
 from ..db import session_scope
 from ..models import Memory
-from . import memory as mem
+from ..services import story_evidence as story
 from . import runtime
 
 MAX_REFLECTIONS = 3
@@ -66,9 +66,14 @@ def reflect_chapter(s: Session, project_id: str, chapter: int, run_id: str | Non
     ch = runtime.get_chapter(s, project_id, chapter)
     if ch is None or not (ch.text or "").strip():
         return {"reflections": [], "skipped": "chapter has no text"}
-    facts = [m.content for m in s.exec(select(Memory).where(
+    hidden = story.unavailable(s, project_id)
+    inputs = [m for m in s.exec(select(Memory).where(
         Memory.project_id == project_id, Memory.chapter == chapter, Memory.kind == "fact",
-        Memory.valid_to_chapter == None)).all()][:12]  # noqa: E711
+        Memory.valid_to_chapter == None)).all() if m.id not in hidden][:12]  # noqa: E711
+    facts = [m.content for m in inputs]
+    bound = {r.memory_id for r in story.records(s, project_id)}
+    depends = [m.id for m in inputs if m.id in bound]
+    ref = story.passage(ch, start=max(0, len(ch.text) - 8000))
     user = (f"Chapter {chapter}{': ' + ch.title if ch.title else ''}\n\n"
             + ("Facts established:\n" + "\n".join(f"- {f}" for f in facts) + "\n\n" if facts else "")
             + f"Text:\n{ch.text[-8000:]}")
@@ -88,8 +93,8 @@ def reflect_chapter(s: Session, project_id: str, chapter: int, run_id: str | Non
         s.add(old)
     saved = []
     for importance, body in parsed:
-        m = mem.remember(s, project_id, "reflection", body, chapter=chapter, source=src, importance=importance,
-                         commit=False)
-        saved.append({"id": m.id, "importance": importance, "content": body})
+        row = story.capture(s, project_id, body, "reflection", src, chapter, [ref], kind="reflection",
+                            importance=importance, depends=depends)
+        saved.append({"id": row.memory_id or row.id, "importance": importance, "content": body})
     s.commit()
     return {"reflections": saved}

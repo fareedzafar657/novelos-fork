@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlmodel import Session, col, select
 
 from ..models import Agent, Chapter, CodexEntry, Memory, PlotThread, Project
-from ..services import access
+from ..services import access, story_evidence
 from ..services.voice import get_style_guide
 from . import memory as mem
 
@@ -106,7 +106,7 @@ RULING_KINDS = ("decision", "preference")
 MAX_RULINGS = 24
 
 
-def author_rulings(session: Session, project_id: str, agent_id: str | None) -> list[Memory]:
+def author_rulings(session: Session, project_id: str, agent_id: str | None, chapter: int | None = None) -> list[Memory]:
     """Everything the author has ruled on: decisions ("this is intentional"),
     preferences ("Iris never swears") and pinned memories. These are binding,
     so they bypass ranked recall and always reach every agent."""
@@ -120,6 +120,7 @@ def author_rulings(session: Session, project_id: str, agent_id: str | None) -> l
     rows = session.exec(
         select(Memory).where(
             Memory.project_id == project_id,
+            col(Memory.id).not_in(story_evidence.unavailable(session, project_id, chapter)),
             or_(col(Memory.agent_id) == None, col(Memory.agent_id) == agent_id),  # noqa: E711
             or_(col(Memory.kind).in_(RULING_KINDS), col(Memory.pinned) == True),  # noqa: E712
         ).order_by(col(Memory.pinned).desc(), col(Memory.created_at).desc()).limit(MAX_RULINGS)
@@ -150,7 +151,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         guide = get_style_guide(session, project_id)
         if guide:
             sys_parts.append(f"## Voice DNA: the author's style guide\n{guide}")
-    rulings = author_rulings(session, project_id, agent.id)
+    rulings = author_rulings(session, project_id, agent.id, chapter)
     if rulings:
         sys_parts.append(
             "## Author rulings (binding)\n"

@@ -27,8 +27,8 @@ from ..db import engine, session_scope
 from ..importer.parse import ParsedBook, ParsedChapter
 from ..models import Agent, Chapter, ChapterVersion, Project, Run
 from ..models.base import now
+from ..services import story_evidence as story
 from . import extract
-from . import memory as mem
 
 SYNC = False  # tests flip this to run the job inline
 MAX_FACT_PROSE = 12_000  # characters of one chapter sent to the facts call
@@ -99,9 +99,9 @@ def _facts(project_id: str, agent_id: str | None, run_id: str, errors: list[str]
     """One facts call per chapter; each fact is stored as a memory tied to its chapter.
     Chapters up to `start` are done (checkpoint); the rest continue from there."""
     with session_scope() as s:
-        chapters = [(c.number, c.text) for c in s.exec(select(Chapter).where(Chapter.project_id == project_id)
+        chapters = [(c.id, c.revision, c.number, c.text) for c in s.exec(select(Chapter).where(Chapter.project_id == project_id)
                                                        .order_by(col(Chapter.number))).all() if c.text.strip()]
-    for i, (number, text) in enumerate(chapters, 1):
+    for i, (cid, revision, number, text) in enumerate(chapters, 1):
         if i <= start:
             continue
         jobs.check(run_id)
@@ -114,9 +114,12 @@ def _facts(project_id: str, agent_id: str | None, run_id: str, errors: list[str]
                     f"{FACTS_SPEC}\n\n{text[:MAX_FACT_PROSE]}", agent=agent)
                 jobs.check(run_id)
                 facts = _bullets(raw)[:5]
+                ch = s.get(Chapter, cid, populate_existing=True)
+                if not ch or ch.project_id != project_id or ch.revision != revision or ch.text != text:
+                    raise ValueError("Imported chapter changed during extraction.")
                 for f in facts:
-                    mem.remember(s, project_id, "fact", f, chapter=number, source=f"import:chapter:{number}",
-                                 importance=0.6, commit=False)
+                    story.capture(s, project_id, f, "import", f"import:chapter:{number}", number,
+                                  [story.extracted(ch, f, end=MAX_FACT_PROSE)])
                 stored += len(facts)
                 _mark(s, run_id, {"facts_done": i, "facts_stored": stored, "errors": list(errors)})
         except jobs.Cancelled:

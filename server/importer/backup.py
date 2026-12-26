@@ -83,6 +83,8 @@ TABLE_CLASSES: dict[str, str] = {
     "dispatchattempt": LOCAL,
     "retentionrecord": LOCAL,
     # Shared libraries and pins belong to workspace recovery, never a portable book.
+    "storyrecord": LOCAL,
+    "storypolicy": LOCAL,
     "bookreview": LOCAL,
     "evidenceclaim": LOCAL,
     "evidencemanifest": LOCAL,
@@ -256,6 +258,11 @@ def _rows(session: Session, project_id: str) -> dict[str, list[dict]]:
         else:
             parent, col = cast(tuple[str, str], owner)
             q = select(model).where(getattr(model, col).in_(ids[parent]))
+        if model is Memory:
+            # Derived memories would lose their live support checks in a portable book.
+            from ..models import StoryRecord
+
+            q = q.where(~select(StoryRecord.id).where(StoryRecord.memory_id == Memory.id).exists())
         rows = session.exec(q).all()
         ids[key] = [r.id for r in rows]
         out[key] = [_export_row(_table(model).name, r) for r in rows]
