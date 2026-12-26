@@ -24,6 +24,17 @@ NOVEL_OS_DATABASE_URL=postgresql+psycopg://novel:novel@postgres:5432/novel_os \
 `psycopg[binary]` is installed in the image. Migrations run on API startup. Start the `postgres`
 service first (or rerun `up`) if the API starts before the database accepts connections.
 
+### PostgreSQL 16 with pgvector
+
+For a **new** persistent installation, use a PostgreSQL 16 server with pgvector
+installed, and have its administrator run [the extension setup](../scripts/enable_pgvector.sql)
+once in the intended database. The existing `postgres:16-alpine` profile does not
+bundle the extension. Keep its data volume separate. The application uses the
+existing psycopg driver and Alembic migrations. No startup hook creates or drops
+the database-wide extension. SQLite and plain PostgreSQL still work for existing books.
+
+For a disposable target see [the migration rehearsal](database-rehearsal.md).
+
 ### Optional cloud providers
 
 The base image has no AWS, Google Cloud or Azure SDKs. They are imported only when a connection
