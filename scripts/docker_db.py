@@ -1,0 +1,153 @@
+"""Local PostgreSQL lifecycle. Never use the running studio's settings or database."""
+
+import argparse
+import os
+import re
+import secrets
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = ROOT / ".novelos-db"
+PROJECT = "novelos-database"
+PORTS = {"dev": 55433, "test": 55434}
+SUITE = [
+    "tests/api/test_hybrid_search.py",
+    "tests/api/test_workspace_upgrade.py",
+    "tests/api/test_migration_roundtrip.py",
+    "tests/api/test_migrations.py",
+    "tests/api/test_recovery.py",
+]
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def compose(*args, **kwargs):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    return run("docker", "compose", "-p", PROJECT, "-f", "compose.database.yaml", *args, env=env, **kwargs)
+
+
+def credentials():
+    LOCAL.mkdir(mode=0o700, exist_ok=True)
+    paths = [LOCAL / f"{service}_{role}" for service in PORTS for role in ("admin", "app")]
+    if not any(path.exists() for path in paths):
+        volumes = run("docker", "volume", "ls", "-q", stdout=subprocess.PIPE, text=True)
+        if any(name.startswith(PROJECT + "_") for name in volumes.stdout.splitlines()):
+            raise SystemExit("Existing volumes found. Recover the original .novelos-db credentials.")
+        for path in paths:
+            # The container postgres user must read the mounted file through /run/secrets.
+            with path.open("x", encoding="ascii") as stream:
+                stream.write(secrets.token_hex(32))
+            if os.name == "posix":
+                path.chmod(0o644)
+    for path in paths:
+        if not path.is_file() or not re.fullmatch("[0-9a-f]{64}", path.read_text()):
+            raise SystemExit(f"Recover the missing or invalid secret at {path}")
+
+
+def client_env(service):
+    port = PORTS[service]
+    password = (LOCAL / f"{service}_app").read_text().strip()
+    url = f"postgresql+psycopg://novel_{service}:{password}@127.0.0.1:{port}/novel_os_{service}"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PG", "NOVEL_OS_"))}
+    env.update(NOVEL_OS_DATABASE_URL=url, NOVEL_OS_DATA_DIR=str(LOCAL / f"{service}-data"), PYTHON_DOTENV_DISABLED="1")
+    if service == "test":
+        env.update(
+            NOVEL_OS_TEST_DATABASE_URL=url, NOVEL_OS_TEST_PGVECTOR="1", NOVEL_OS_NO_EMBED="1", NOVEL_OS_LLM="fake"
+        )
+    return env
+
+
+def dev(*args, **kwargs):
+    return compose("exec", "-T", "dev", *args, **kwargs)
+
+
+def fingerprint(database):
+    sql = """
+        SELECT version_num FROM public.alembic_version;
+        SELECT extversion FROM pg_extension WHERE extname='vector';
+        SELECT count(*) FROM pg_tables WHERE schemaname='public';
+        SELECT count(*) FROM public.project;
+        SELECT count(*) FROM public.chapter;
+        SELECT '[1,0]'::public.vector <=> '[0,1]'::public.vector;
+    """
+    return dev(
+        "psql",
+        "-X",
+        "-U",
+        "postgres",
+        "-d",
+        database,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-Atqc",
+        sql,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+
+
+def backup():
+    source = "novel_os_dev"
+    expected = fingerprint(source)
+    directory = LOCAL / "backups"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    archive = directory / f"dev-{stamp}.dump"
+    partial = archive.with_suffix(".partial")
+    with partial.open("xb") as stream:
+        dev("pg_dump", "-U", "postgres", "-Fc", "-d", source, stdout=stream)
+    scratch = "novel_verify_" + secrets.token_hex(12)
+    dev("createdb", "-U", "postgres", scratch)
+    try:
+        with partial.open("rb") as stream:
+            dev("pg_restore", "-U", "postgres", "--exit-on-error", "-d", scratch, stdin=stream)
+        if fingerprint(scratch) != expected:
+            raise SystemExit("Restore check failed. Keep development writes paused and retry.")
+    finally:
+        dev("dropdb", "-U", "postgres", scratch)
+    partial.rename(archive)
+    print(f"Verified restore of {archive}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["up", "status", "stop", "migrate", "test", "backup"])
+    command = parser.parse_args().command
+    if command == "up":
+        credentials()
+        compose("up", "-d", "--wait", "--wait-timeout", "150")
+    elif command in ("status", "stop"):
+        compose("ps" if command == "status" else "stop")
+    elif command == "backup":
+        backup()
+    else:
+        service = "test" if command == "test" else "dev"
+        address = compose("port", service, "5432", stdout=subprocess.PIPE, text=True)
+        if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
+            raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
+        env = client_env(service)
+        if command == "test":
+            run(
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-o",
+                "addopts=",
+                "--tb=short",
+                "--disable-warnings",
+                *SUITE,
+                env=env,
+            )
+        else:
+            run(sys.executable, "-m", "alembic", "upgrade", "head", env=env)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,53 @@
 # Running Novel OS in Docker
 
+## Local PostgreSQL and pgvector for native development
+
+Use Docker Desktop in Linux container mode or Docker Engine with Compose v2 or newer.
+Run from the repository root with a local Docker context. The database stack leaves the
+studio, API, CLI providers and Ollama on the host. It never starts the app, edits `.env`,
+mounts the workspace data directory or imports any SQLite data.
+
+| Service | Local endpoint | Database | Login | Persistent volume |
+| --- | --- | --- | --- | --- |
+| dev | 127.0.0.1:55433 | novel_os_dev | novel_dev | novelos-database_development |
+| test | 127.0.0.1:55434 | novel_os_test | novel_test | novelos-database_testing |
+
+```bash
+python -m scripts.docker_db up
+python -m scripts.docker_db status
+# In your project virtual environment, install the client and test dependencies once
+python -m pip install -r requirements-dev.txt "psycopg[binary]>=3.1"
+python -m scripts.docker_db migrate
+python -m scripts.docker_db test
+python -m scripts.docker_db backup
+# Optional, keeps both volumes
+python -m scripts.docker_db stop
+```
+
+- `up` creates four independent passwords in the ignored `.novelos-db/` directory on
+  first use. Restrict access to your OS account and keep a protected copy. Recover missing
+  files from that copy. Changing a file does not rotate credentials inside an existing volume.
+- The pinned PostgreSQL 16 image initializes the vector extension and non-superuser
+  logins on empty volumes. Health checks authenticate and query the vector type. Each
+  service has its own network and restarts with Docker unless explicitly stopped.
+  Run `up` again to resume. Avoid `down -v` because it destroys persistent data.
+- `migrate` applies Alembic head to development only. `test` runs the hybrid search,
+  migration, rollback and recovery suites with a dedicated test URL and disposable schemas.
+  Both commands pass settings only to child processes. For a local database client, use
+  the login above and the matching `dev_app` or `test_app` password file. A live workspace
+  cutover is a separate operation.
+- Pause development writes for `backup`. It streams a custom-format dump, restores it into
+  a newly created scratch database in the development container, compares the migration
+  revision, vector version and distance, table count and project/chapter counts, then drops
+  the scratch database. Successful dumps appear under `.novelos-db/backups/`. A
+  `.partial` file has not passed verification. These are unencrypted database-only
+  backups. Save roles, credentials and media separately and keep an encrypted off-machine copy.
+  For recovery, use `pg_restore --exit-on-error` with a fresh empty database on a compatible
+  cluster with the same roles and pgvector available. Inspect the result before any switch.
+
+The temporary migration rehearsal in `compose.pgvector.yaml` remains independent on port
+55432. The full app stack below uses a separate Compose file and configuration.
+
 ## Compose (two services)
 
 ```bash

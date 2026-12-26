@@ -1,0 +1,67 @@
+# Native studio and API, isolated database services only. See docs/DOCKER.md.
+name: novelos-database
+
+x-database: &database
+  image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+  restart: unless-stopped
+  stop_grace_period: 60s
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        PGPASSWORD="$$(cat /run/secrets/app_password)"
+        psql -X -w -h 127.0.0.1 -U "$$NOVEL_OS_DB_USER" -d "$$POSTGRES_DB"
+        -Atqc 'SELECT NULL::public.vector' >/dev/null
+    interval: 10s
+    timeout: 5s
+    retries: 10
+    start_period: 15s
+
+services:
+  dev:
+    <<: *database
+    environment:
+      POSTGRES_DB: novel_os_dev
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_password
+      NOVEL_OS_DB_USER: novel_dev
+    ports:
+      - "127.0.0.1:55433:5432"
+    networks: [development]
+    volumes:
+      - development:/var/lib/postgresql/data
+      - ./scripts/enable_pgvector.sql:/docker-entrypoint-initdb.d/10-vector.sql:ro
+      - ./scripts/docker_database.sql:/docker-entrypoint-initdb.d/20-role.sql:ro
+    secrets:
+      - {source: dev_admin, target: admin_password}
+      - {source: dev_app, target: app_password}
+
+  test:
+    <<: *database
+    environment:
+      POSTGRES_DB: novel_os_test
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_password
+      NOVEL_OS_DB_USER: novel_test
+    ports:
+      - "127.0.0.1:55434:5432"
+    networks: [testing]
+    volumes:
+      - testing:/var/lib/postgresql/data
+      - ./scripts/enable_pgvector.sql:/docker-entrypoint-initdb.d/10-vector.sql:ro
+      - ./scripts/docker_database.sql:/docker-entrypoint-initdb.d/20-role.sql:ro
+    secrets:
+      - {source: test_admin, target: admin_password}
+      - {source: test_app, target: app_password}
+
+secrets:
+  dev_admin: {file: ./.novelos-db/dev_admin}
+  dev_app: {file: ./.novelos-db/dev_app}
+  test_admin: {file: ./.novelos-db/test_admin}
+  test_app: {file: ./.novelos-db/test_app}
+
+networks:
+  development:
+  testing:
+
+volumes:
+  development:
+  testing:

@@ -1,4 +1,5 @@
 # --- Secrets & local config ---
+/.novelos-db/
 .env
 .env.local
 .env.*.local
