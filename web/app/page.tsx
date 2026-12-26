@@ -143,6 +143,7 @@ function BookCard({ p }: { p: Project }) {
         <Badge>{p.status}</Badge>
       </div>
       <p className="mt-1 text-[13px] text-body">{p.genre || "No genre yet"} · {p.chapter_count} chapters</p>
+      {p.universe && <p className="mt-1 truncate text-xs text-gall">{p.universe.name} / v{p.universe.number}</p>}
       <ProgressBar className="mt-4" value={p.word_count} max={p.target_words} />
       <p className="mt-2 text-[12px] text-muted">{fmt(p.word_count)} of {fmt(p.target_words)} words · {pct}%</p>
     </Link>

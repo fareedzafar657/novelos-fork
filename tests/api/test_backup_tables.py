@@ -54,7 +54,10 @@ def test_classes_agree_with_restore_order():
     assert in_order - {"project"} == project_or_instance - {"project"}
     assert not {t for t, c in backup.TABLE_CLASSES.items() if c == backup.EPHEMERAL} & in_order
     local = {t for t, c in backup.TABLE_CLASSES.items() if c == backup.LOCAL}
-    assert local == {"projectaccess", "disclosure", "dispatchconfig", "dispatchattempt", "retentionrecord"}
+    assert local == {
+        "projectaccess", "disclosure", "dispatchconfig", "dispatchattempt", "retentionrecord",
+        "universe", "universerelease", "universemembership",
+    }
     assert not local & in_order
     assert set(backup.TABLE_CLASSES.values()) <= {backup.PROJECT, backup.INSTANCE, backup.EPHEMERAL, backup.LOCAL}
 

@@ -23,6 +23,7 @@ from .studio import (
     VoiceProfile,
     VoiceSample,
 )
+from .universes import Universe, UniverseMembership, UniverseRelease
 from .usage import DispatchAttempt, DispatchConfig
 
 __all__ = [
@@ -50,6 +51,9 @@ __all__ = [
     "RetentionRecord",
     "Run",
     "Thread",
+    "Universe",
+    "UniverseMembership",
+    "UniverseRelease",
     "VoiceProfile",
     "VoiceSample",
 ]

@@ -96,6 +96,7 @@ export const api = {
 
 export interface Project {
   id: string;
+  universe?: { universe_id: string; release_id: string; number: number; name: string } | null;
   title: string;
   author: string;
   genre: string;
