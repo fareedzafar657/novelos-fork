@@ -12,6 +12,7 @@ from .book import (
     PlotThread,
     Project,
 )
+from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
 from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
 from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
@@ -32,6 +33,7 @@ from .usage import DispatchAttempt, DispatchConfig
 __all__ = [
     "Agent",
     "BookMetadata",
+    "BookReview",
     "Chapter",
     "ChapterVersion",
     "CodexEntry",
@@ -42,6 +44,8 @@ __all__ = [
     "Disclosure",
     "DispatchAttempt",
     "DispatchConfig",
+    "EvidenceClaim",
+    "EvidenceManifest",
     "LanguageProfile",
     "Media",
     "Memory",
@@ -53,6 +57,7 @@ __all__ = [
     "ResearchSource",
     "ResearchTask",
     "RetentionRecord",
+    "ReviewPolicy",
     "Run",
     "SourceAsset",
     "SourcePreview",

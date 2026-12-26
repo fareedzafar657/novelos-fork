@@ -1,7 +1,5 @@
 """Studio-only configuration libraries. Linking never copies book content into a library."""
 
-import hashlib
-import json
 import unicodedata
 from typing import Literal
 
@@ -15,6 +13,7 @@ from .. import events
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Project, Universe, UniverseMembership, UniverseRelease
 from ..models.universe_schema import Structure, UniverseRuleSet, UniverseSnapshot
+from ..services import release_review
 from ..services.schema_changes import compile_structure
 from .projects import get_project
 
@@ -134,24 +133,26 @@ def snapshot(s: Session, key: str) -> list:
 
 
 def publish(s: Session, current: UniverseRelease, config: dict, records: list,
-            rules: list | None = None) -> UniverseRelease:
+            rules: list | None = None, *, evidence: dict | None = None) -> UniverseRelease:
     if rules is None:
         previous = s.get(UniverseRuleSet, current.id)
         rules = previous.rules if previous else []
     row = UniverseRelease(universe_id=current.universe_id, number=current.number + 1, config=config)
     s.add(row)
-    if records or rules:
-        try:
-            s.flush()
-        except IntegrityError as exc:
-            s.rollback()
-            raise HTTPException(409, "A newer release exists. Review it before saving.") from exc
-        if records:
-            s.add(UniverseSnapshot(release_id=row.id, records=records))
-        if rules:
-            s.add(UniverseRuleSet(release_id=row.id, rules=rules))
+    try:
+        s.flush()
+    except IntegrityError as exc:
+        s.rollback()
+        raise HTTPException(409, "A newer release exists. Review it before saving.") from exc
+    if records:
+        s.add(UniverseSnapshot(release_id=row.id, records=records))
+    if rules:
+        s.add(UniverseRuleSet(release_id=row.id, rules=rules))
+    affected = release_review.attach(s, current, row, rules, evidence)
     _commit(s)
     s.refresh(row)
+    for pid in affected:
+        events.publish(pid, "project.updated", {"id": pid, "library_release": row.id})
     return row
 
 
@@ -177,7 +178,7 @@ def resolve(pid: str, body: Lookup, s: Session = Depends(get_session)) -> dict:
 
 def _preview(s: Session, pid: str, requested: str | None) -> dict:
     book = get_project(s, pid)
-    link = _membership(s, pid)
+    link = s.exec(select(UniverseMembership).where(UniverseMembership.project_id == pid).with_for_update()).first()
     old = _release(s, link.release_id) if link else None
     new = _release(s, requested) if requested is not None else None
     if old and new and old.universe_id != new.universe_id:
@@ -195,7 +196,8 @@ def _preview(s: Session, pid: str, requested: str | None) -> dict:
         "chapters": s.exec(select(func.count()).select_from(Chapter).where(Chapter.project_id == pid)).one(),
         "entries": s.exec(select(func.count()).select_from(CodexEntry).where(CodexEntry.project_id == pid)).one(),
     }
-    return {**info, "confirmation": hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()}
+    prefs = release_review.preferences(s, pid, old.universe_id) if old else {}
+    return {**info, "confirmation": release_review.digest([info, old.id if old else None, prefs])}
 
 
 @router.post("/projects/{pid}/universe/preview")
@@ -212,6 +214,7 @@ def apply(pid: str, body: Approval, s: Session = Depends(get_session)) -> dict:
         raise HTTPException(409, "The book or its link changed. Preview again.")
     link = _membership(s, pid)
     if link:
+        release_review.relink(s, pid, _release(s, link.release_id), body.release_id)
         s.delete(link)
         s.flush()
     if body.release_id is not None:

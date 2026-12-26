@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Orbit, Plus } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { BookEvidence, ClaimReview } from "@/components/research/claim-review";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Page, PageHeader } from "@/components/ui/page";
 import { useToast } from "@/components/ui/toast";
@@ -54,7 +55,8 @@ export function UniverseManager() {
     client.setQueryData([...key, row.id], row);
     await client.invalidateQueries({ queryKey: key, exact: true });
     select(row.id);
-    toast("Published v" + row.number + ". Existing books kept their releases.", "success");
+    await client.invalidateQueries({ queryKey: qk.projects });
+    toast("Published v" + row.number, "success");
   }
   return <Page>
     <PageHeader eyebrow="Workspace" title="Universes"
@@ -104,6 +106,7 @@ export function UniverseManager() {
                 href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(current.config, null, 2))}>Export template</a>
             </div>
           </section>
+          <ClaimReview key={"claims-" + current.id} release={current} saved={published} />
           <SchemaEditor key={"structure-" + current.id} release={current} releases={releases.filter(r => r.universe_id === current.universe_id)}
             saved={published} />
           <RuleBuilder key={"rules-" + current.id} id={current.id}
@@ -184,6 +187,7 @@ function Decision({ book, release, select }: { book: Project; release: Detail; s
     <Button variant="secondary" onClick={() => select(pin.release_id)}>Open linked release</Button>
   </>;
   return <>
+    {pin && <BookEvidence pid={book.id} />}
     {pin && <PinnedReview project={book.id} number={pin.number} />}
     {pin && <form className="space-y-2" onSubmit={e => { e.preventDefault(); lookup.mutate(); }}>
       <label className="block">Look up an alias in {pin.name} v{pin.number}

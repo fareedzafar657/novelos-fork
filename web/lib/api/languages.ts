@@ -14,6 +14,7 @@ export type Route = {
 export type Workspace = { profile: Profile; routes: Route[]; aliases: { alias: string; target: string }[] };
 export type Unit = { unit: string; locator: string; text: string; status?: string; translation?: string };
 type Origin = {
+  receipt?: string;
   title: string; revision?: string | number; edition?: string; locator?: string; position?: string;
   unit?: string; creator?: string; language?: string; box?: number[]; review?: string; start?: number;
 };
