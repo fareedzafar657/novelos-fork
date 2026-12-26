@@ -28,7 +28,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access
+from ..services import access, retention
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
@@ -133,6 +133,7 @@ def _discard_suggestions(session: Session, c: Chapter) -> None:
 
 def _renumber(session: Session, ordered: list[Chapter]) -> None:
     """Two passes so the (project_id, number) unique constraint never collides."""
+    retention.renumber_links(session, ordered)
     for i, c in enumerate(ordered):
         if c.number != i + 1:
             guard(session, c, None, "move")
@@ -190,6 +191,7 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
     if body.preserve_previous:
         svc.snapshot(session, c, note="Before resolving conflict")
     if "text" in data and data["text"] != c.text:
+        retention.preserve_scenes(session, c, data["text"])
         data.setdefault("doc", {})
     previous = c.text
     was_final = c.status == "final"
@@ -209,7 +211,7 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
         if auto or c.recovery_at is None:
             c.recovery_at = stamp
         elif stamp - c.recovery_at >= timedelta(minutes=5):
-            svc.snapshot(session, c, note="Timed recovery")
+            svc.snapshot(session, c, note="Timed recovery", automatic=True)
             c.recovery_at = stamp
     _touch(session, project_id)
     session.flush()
@@ -227,6 +229,7 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
 def delete_chapter(project_id: str, n: int, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
     guard(session, c, body, "delete")
+    retention.archive_chapter(session, c)
     _discard_suggestions(session, c)
     session.exec(sa_delete(ChapterVersion).where(col(ChapterVersion.chapter_id) == c.id))
     session.delete(c)

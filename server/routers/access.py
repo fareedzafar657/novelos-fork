@@ -12,7 +12,7 @@ from .. import events
 from ..agents import context
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Disclosure, Memory, Message, Project, ProjectAccess, ResearchTask, Run, Thread
-from ..services import access
+from ..services import access, retention
 
 router = APIRouter(prefix="/projects/{pid}/access", tags=["disclosure"])
 
@@ -84,6 +84,7 @@ def protect(pid: str, s: Session = Depends(get_session)):
     ):
         raise HTTPException(409, "Finish or cancel active work before protecting this project.")
     # Never infer consent from legacy agent_id=NULL (which may be a deleted agent).
+    retention.withdraw(s, pid)
     p = ProjectAccess(project_id=pid)
     s.add(p)
     return _changed(s, p, "protect", "")

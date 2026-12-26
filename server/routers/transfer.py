@@ -14,7 +14,7 @@ from ..db import get_session
 from ..importer.backup import RestoreError, build_backup, restore_backup
 from ..importer.parse import MAX_BYTES, ImportError_, ParsedBook, parse_manuscript
 from ..models import Chapter, ChapterVersion, Project
-from ..services import access
+from ..services import access, retention
 from .projects import _out, get_project
 
 router = APIRouter(tags=["transfer"])
@@ -90,6 +90,8 @@ def backup(project_id: str, session: Session = Depends(get_session)):
     access.legacy_only(session, project_id)
     p = get_project(session, project_id)
     data = build_backup(session, project_id)
+    retention.record(session, project_id, 'export', {})
+    session.commit()
     slug = re.sub(r"[^A-Za-z0-9]+", "-", p.title).strip("-").lower() or "book"
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{slug}.novelos.zip"'})

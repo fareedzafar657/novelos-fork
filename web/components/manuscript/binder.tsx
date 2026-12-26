@@ -48,7 +48,7 @@ export function Binder({
       qc.removeQueries({ queryKey: bk.chapter(projectId, n) });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "chapter"] });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "codex", "continuity"] });
-      toast("Chapter deleted", "success");
+      toast("Chapter moved to the Library recycle bin", "success");
       // Chapters after the deleted one shift down a number, so the open URL may need to move.
       if (n < current) {
         router.replace(`/p/${projectId}/write/${current - 1}`);
@@ -158,7 +158,7 @@ function ChapterItem({
           <Button size="sm" variant="danger" className="h-7 px-2 text-[12px]" disabled={deleting}
             aria-label={`Confirm delete chapter ${c.number}`}
             onClick={() => { setConfirming(false); onDelete(); }}>
-            Click again to confirm
+            Move to recycle bin
           </Button>
         ) : (
           <>

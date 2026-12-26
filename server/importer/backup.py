@@ -81,6 +81,7 @@ TABLE_CLASSES: dict[str, str] = {
     "disclosure": LOCAL,
     "dispatchconfig": LOCAL,
     "dispatchattempt": LOCAL,
+    "retentionrecord": LOCAL,
     "agent": PROJECT,
     "memory": PROJECT,
     "thread": PROJECT,
@@ -386,6 +387,9 @@ def restore_backup(session: Session, data: bytes) -> Project:
 
     # Pre-assign a new id to every row of every table, so references resolve whatever the order.
     old_pid = pjson["id"]
+    from ..services.retention import withdrawn
+    if withdrawn(session, old_pid):
+        raise RestoreError("Access was withdrawn for this book. This portable backup cannot restore it.")
     idmap: dict[str, str] = {old_pid: new_id()}
     kind_of: dict[str, str] = {old_pid: "project"}
     for key, model, _owner in TABLES:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,6 +14,7 @@ from ..config import settings
 from ..db import get_session
 from ..models import Chapter, CoverDesign, Project
 from ..models.base import now
+from ..services import retention
 
 router = APIRouter(tags=["projects"])
 
@@ -173,12 +173,7 @@ def project_files_dir(project_id: str) -> Path | None:
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: str, session: Session = Depends(get_session)):
     project = get_project(session, project_id)
-    session.delete(project)
-    session.commit()
-    # Rows are gone; now the files. A failure here leaves orphan files, never a broken book.
-    target = project_files_dir(project_id)
-    if target is not None and target.exists():
-        shutil.rmtree(target, ignore_errors=True)
+    retention.archive_project(session, project)
 
 
 @router.get("/projects/{project_id}/events")

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Badge, Page, PageHeader, Skeleton } from "@/components/ui/page";
 import { GettingStarted } from "@/components/getting-started";
+import { RecoveryPanel } from "@/components/transfer/recovery-panel";
 import { ImportSheet } from "@/components/transfer/import-sheet";
 import { FirstRunImport } from "@/components/onboarding/first-run-import";
 import { FirstRunModel, hasSkippedModelSetup, subscribeModelSetup, useModelSetupNeeded } from "@/components/onboarding/first-run-model";
@@ -77,6 +78,7 @@ function Library() {
         }
       />
 
+      <RecoveryPanel projects={data ?? []} />
       <GettingStarted projects={data ?? []} />
       <ImportSheet open={importOpen} onClose={closeImport} onDone={(p) => { closeImport(); opened(p); }} />
 

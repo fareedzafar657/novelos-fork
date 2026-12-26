@@ -12,6 +12,7 @@ from .book import (
     PlotThread,
     Project,
 )
+from .retention import RetentionRecord
 from .studio import (
     BookMetadata,
     Connection,
@@ -46,6 +47,7 @@ __all__ = [
     "Release",
     "ResearchSource",
     "ResearchTask",
+    "RetentionRecord",
     "Run",
     "Thread",
     "VoiceProfile",

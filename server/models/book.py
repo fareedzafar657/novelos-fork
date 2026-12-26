@@ -63,6 +63,7 @@ class ChapterVersion(SQLModel, table=True):
     kind: str = "snapshot"
     text: str = ""
     word_count: int = 0
+    automatic: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     produced_by: str = "author"  # author | agent:<id>
     model: str = ""
     note: str = ""

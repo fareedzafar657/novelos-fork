@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-from contextlib import suppress
 from pathlib import Path
 
 import httpx
 from sqlmodel import Session, select
 
 from ..config import settings
-from ..models import CodexEntry, CoverDesign, Media
+from ..models import Media
 
 MAX_BYTES = 15 * 1024 * 1024
 KINDS = ("image", "cover", "portrait", "map", "reference")
@@ -124,18 +123,10 @@ def store(session: Session, project_id: str, data: bytes, *, filename: str = "",
 
 
 def remove(session: Session, m: Media) -> None:
-    """Delete a row and its file, clearing references first (FKs are enforced)."""
-    for c in session.exec(select(CoverDesign).where(CoverDesign.front_media_id == m.id)).all():
-        c.front_media_id = None
-        session.add(c)
-    for e in session.exec(select(CodexEntry).where(CodexEntry.image_media_id == m.id)).all():
-        e.image_media_id = None
-        session.add(e)
-    path = file_path(m)
-    session.delete(m)
-    session.commit()
-    with suppress(OSError):  # pragma: no cover - file locked on Windows
-        path.unlink(missing_ok=True)
+    """Keep the file until the last reference leaves the recycle bin."""
+    from ..services.retention import archive_media
+
+    archive_media(session, m)
 
 
 GENERIC_FETCH_ERROR = "Could not fetch that image URL."

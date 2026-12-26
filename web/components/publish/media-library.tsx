@@ -168,7 +168,8 @@ function Lightbox({ media, onClose, onPrev, onNext, onChanged }: {
   });
   const del = useMutation({
     mutationFn: () => mediaApi.remove(media.id),
-    onSuccess: () => { onClose(); onChanged(); toast("Deleted", "success"); },
+    onSuccess: () => { onClose(); onChanged(); toast("Image moved to the recycle bin", "success"); },
+    onError: (e: Error) => toast(e.message, "error"),
   });
 
   // Focus is trapped, Escape closes and focus returns to the tile that opened it (useFocusTrap).
@@ -218,7 +219,7 @@ function Lightbox({ media, onClose, onPrev, onNext, onChanged }: {
         </div>
         <div className="mt-auto">
           <Button variant="danger" size="sm" onClick={() => del.mutate()} disabled={del.isPending}>
-            <Trash2 size={14} strokeWidth={S} />Delete image
+            <Trash2 size={14} strokeWidth={S} />Recycle image
           </Button>
         </div>
       </aside>

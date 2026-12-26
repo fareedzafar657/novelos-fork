@@ -327,3 +327,16 @@ def test_restored_reader_tokens_are_new(client):
         reader = s.exec(select(BetaReader).join(BetaRound, BetaRound.id == BetaReader.round_id)
                         .where(BetaRound.project_id == restored.id)).one()
         assert reader.token != seed["reader_token"] and len(reader.token) >= 16
+
+
+def test_recycle_preserves_owned_rows(client):
+    with Session(engine()) as s:
+        pid = seed_rich_book(s)["pid"]
+        before = _book(s, pid)
+    client.delete("/api/projects/" + pid).raise_for_status()
+    item, = client.get("/api/recovery").json()["items"]
+    client.post("/api/recovery/" + item["id"] + "/restore", json={}).raise_for_status()
+    with Session(engine()) as s:
+        after = _book(s, pid)
+    for key, _, _ in backup.TABLES:
+        assert len(after[key]) == len(before[key]), key
