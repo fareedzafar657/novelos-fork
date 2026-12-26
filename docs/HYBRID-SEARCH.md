@@ -1,0 +1,31 @@
+# Book search and embedding indexes
+
+Open **Settings → Connections → Search and embedding indexes** and select a book. The first search uses keywords and requires no embedding model. Compare **Keywords**, **Vector only** and **Hybrid** with the same question. Inspect the source locator, conclusion and channel ranks. Ambiguous aliases ask for clarification.
+
+## Scope
+
+- Untimed author searches include eligible book memories and [published library facts](EVIDENCE.md) from the book's pinned release with its selective adoptions and local choices. Disagreements remain labelled. Private reading, unapproved claims and rejected ideas stay outside the index.
+- A chapter cut limits results to memory valid then. A protected book uses its scene and audience grants for local search. It has no embedding builds or provider queries. Alternate branch and perspective searches through the API are local, isolated author reviews. Agents cannot request them.
+- [Story evidence](STORY-EVIDENCE.md) and source availability are checked at read time. Restoring an old generation cannot restore a removed receipt, a withdrawn assertion or an expired permission. Refresh search after changing a book or its grants.
+- Eligible material becomes searchable by keyword immediately. A library account needs source embedding rights to enter a vector build. Derived copies, aligned translations, book exceptions and indirect references without an original remain lexical. The memory encoder takes unassigned facts, preferences and decisions up to 4,000 characters. Mixed-source and dependent records stay lexical.
+
+## Optional semantic search
+
+1. Configure an existing loopback Ollama or OpenAI API connection. Select a multilingual embedding model available through that connection. The writing model is independent.
+2. In **Permissions and spending**, choose the same book and grant the embedding operation. A background build needs manuscript permission for memory or source permission for library accounts. Interactive embedding of a question requires both content permissions because a question can contain excerpts. Agent jobs use background permissions. Use an exact model grant and a spending limit for metered calls. OpenAI uses the configured per-call ceiling. No automatic provider substitution occurs.
+3. Choose the content type, provider, model, output dimension, language labels and model revision. **Build or refresh** starts a background run. Set the dimension to the actual output size. Change the revision when replacing model weights under the same name. Language labels identify a profile and do not translate queries.
+4. The active profile for each content type is selected automatically. Refresh after approving new material. An identical profile reuses unchanged content fingerprints. A new profile rebuilds alongside the active one. Previously indexed book memories can contribute to agent recall. Until an index is active, legacy memory behavior remains in place.
+
+The worker processes one request at a time in a separate single-worker pool, yields between items and saves each completed vector. Pause and resume preserve completed work. Cancellation clears staging. Resume after cancellation starts the build again. In-flight requests can finish and incur cost. Restart recovery uses the normal job retry limit and preserves interrupted staging for manual resume. Progress and estimated remaining time appear in the panel.
+
+Validation checks current eligibility, fingerprint coverage, dimensions, finite nonzero vectors and exact lookup. Success switches generations in one transaction and retains the previous one for rollback. A failed build leaves the active index in use. If material changes mid-build, review the changes and resume. Only authorized current fingerprints are scored.
+
+## Ranking and verification
+
+Search normalizes multilingual names and glossary spellings. English word matching and Japanese character and bigram matching run over current authorized text. Exact semantic distance uses pgvector on PostgreSQL, with a portable JSON representation cast to public.vector after filtering. SQLite uses exact cosine over the same data. No approximate index or extra database service is required.
+
+Each profile ranks its own vectors. Reciprocal rank fusion combines those ranks with lexical and structured ranks using a smoothing constant of 60. A deterministic phrase rerank considers up to 80 candidates. Duplicate normalized text is returned once within the requested item and UTF-8 byte budgets. If embedding is unavailable, hybrid search uses the remaining channels. Vector-only mode never substitutes keyword results.
+
+The retrieval evaluation suite uses fixed synthetic vectors to check ranking on the same English and Japanese questions. It measures application behavior, not the quality of a commercial or local encoder. Benchmark real models on approved material before selecting a production default. Full scans and live eligibility checks favor correctness on small collections. Large-library latency remains unqualified.
+
+Migration 7e3b21cd4820 adds two derived tables. Portable book exports exclude them. A downgrade discards these rebuildable vectors and profile generations. It preserves the underlying books and evidence.

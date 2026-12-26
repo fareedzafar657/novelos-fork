@@ -278,3 +278,43 @@ def translate(route: Route, scope: str, source: bool, system: str, user: str) ->
             return client._complete_once(system=system, user=user)
         finally:
             usage.update(client.last_usage or {})
+
+
+def embed_text(route: Route, pid: str, text: str, *, background: bool, manuscript: bool, source: bool) -> list:
+    """One approved request. Never fall through to another endpoint or model."""
+    import json
+    import os
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    if os.environ.get("NOVEL_OS_NO_EMBED"):
+        raise LLMError("Embeddings disabled.")
+    headers = {}
+    if route.provider == "ollama":
+        base = check_base_url(route.base_url or ollama_local_base()).rstrip("/").removesuffix("/v1")
+        if urlsplit(base).hostname not in {"127.0.0.1", "::1", "localhost"} or "cloud" in route.model.lower():
+            raise LLMError("Local embeddings require loopback Ollama.")
+        path = "/api/embed"
+    elif route.provider == "openai" and route.base_url.rstrip("/") in ("", "https://api.openai.com/v1"):
+        if not route.api_key:
+            raise LLMError("Configure a connection first.")
+        base, path = "https://api.openai.com", "/v1/embeddings"
+        headers = {"Authorization": "Bearer " + route.api_key}
+    else:
+        raise LLMError("Unsupported embedding route.")
+    with dispatch.attempt(route.provider, "embedding", project=pid, model=route.model, task="embedding",
+                          background=background, base=base, input_bytes=len(text.encode()),
+                          manuscript=manuscript, source=source) as usage:
+        with httpx.Client(trust_env=False, timeout=20 if background else 4) as client, client.stream(
+            "POST", base + path, json={"model": route.model, "input": text}, headers=headers
+        ) as response:
+            response.raise_for_status()
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > 512000:
+                    raise LLMError("Oversized embedding response.")
+        result = json.loads(body)
+        usage.update(input=result.get("prompt_eval_count") or result.get("usage", {}).get("prompt_tokens"), output=0)
+        return result["embeddings"][0] if route.provider == "ollama" else result["data"][0]["embedding"]

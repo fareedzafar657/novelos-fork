@@ -230,8 +230,24 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
     cands = list(session.exec(stmt).all())
     if not cands:
         return []
-    qvec = _embed(session, query, project_id) if any(m.embedding for m in cands) else None
-    picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
+    from ..services import retrieval
+
+    if retrieval.active(session, project_id, "memory") and query.strip():
+        # Only rank the original time- and agent-filtered candidate set.
+        request = retrieval.Query(query=query.strip()[:600], mode="hybrid", kind="memory",
+                                  chapter=as_of if as_of is not None else chapter, agent=agent_id or "",
+                                  limit=min(30, max(1, k)), budget=16000)
+        response = retrieval.search(session, project_id, request)
+        order = {hit["id"]: i for i, hit in enumerate(response["hits"])}
+        baseline = [m for _, m in score_memories(cands, query, chapter)]
+        # Catch matching memories outside the legacy prefilter without expanding agent access.
+        missing = set(order) - {m.id for m in baseline}
+        if missing:
+            baseline.extend(session.exec(stmt.where(col(Memory.id).in_(missing))).all())
+        picked = sorted(baseline, key=lambda m: order.get(m.id, len(order)))[:k]
+    else:
+        qvec = _embed(session, query, project_id) if any(m.embedding for m in cands) else None
+        picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
     if touch and picked:
         ts = now()
         for m in picked:

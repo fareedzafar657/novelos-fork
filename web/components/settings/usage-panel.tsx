@@ -67,7 +67,7 @@ function Controls({ scope, providers }: { scope: string; providers: ProviderInfo
   };
   const text = ["test", "text", "playground", "translation"].includes(op);
   const routes = op === "web" ? ["browser", "duckduckgo", "brave", "tavily"] :
-    op === "audio" ? ["openai", "elevenlabs"] : op === "embedding" ? ["ollama"] :
+    op === "audio" ? ["openai", "elevenlabs"] : op === "embedding" ? ["ollama", "openai"] :
     op === "vision" ? ["ollama", "openai"] :
     op === "image" ? ["openai", "gemini", "runway", "higgsfield", "google_flow"] :
     providers.filter(p => p.operations?.text).map(p => p.id);

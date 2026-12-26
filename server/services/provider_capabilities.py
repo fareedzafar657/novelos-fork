@@ -26,7 +26,7 @@ def describe(pid: str) -> dict:
         "login_check": pid in ("claude_cli", "codex_cli"),
         "temperature": text and pid not in CLI,
         "context_tokens": None,
-        "vision": "model-dependent" if pid in ("ollama", "openai") else "unsupported", "ocr": "unsupported", "embeddings": "unsupported",
+        "vision": "model-dependent" if pid in ("ollama", "openai") else "unsupported", "ocr": "unsupported", "embeddings": "model-dependent" if pid in ("ollama", "openai") else "unsupported",
     }
 
 

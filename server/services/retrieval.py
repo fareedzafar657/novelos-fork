@@ -1,0 +1,331 @@
+"""Live evidence first, then multilingual lexical and exact vector ranking."""
+
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import Field
+from sqlalchemy import text
+from sqlmodel import Session, col, select
+
+from .. import llm
+from ..models import Connection, IndexGeneration, IndexVector, Memory, Project, SourceReceipt
+from . import access
+from . import localization as loc
+from . import release_review as rr
+from . import story_evidence as story
+
+Kind = Literal["memory", "library"]
+
+
+class Profile(rr.Strict):
+    kind: Kind
+    provider: Literal["ollama", "openai"]
+    model: rr.Label
+    dimension: int = Field(ge=1, le=8192)
+    version: rr.Label = "1"
+    languages: rr.Label = "en,ja"
+
+
+class Query(rr.Strict):
+    query: rr.Reason
+    mode: Literal["lexical", "vector", "hybrid"] = "hybrid"
+    kind: Literal["all", "memory", "library"] = "all"
+    chapter: int | None = Field(default=None, ge=0)
+    agent: str = ""
+    branch: rr.Label = "main"
+    perspective: rr.Label = "narrator"
+    limit: int = Field(default=8, ge=1, le=30)
+    budget: int = Field(default=3600, ge=100, le=16000)
+
+
+@dataclass(frozen=True)
+class Document:
+    key: str
+    kind: str
+    body: str
+    status: str
+    locator: str = ""
+    aliases: tuple[str, ...] = ()
+    subject: str = ""
+    embed: bool = False
+    origin: str = ""
+
+    @property
+    def fingerprint(self) -> str:
+        return rr.digest([self.kind, self.body])
+
+
+def active(s: Session, pid: str, kind: str) -> IndexGeneration | None:
+    return s.exec(select(IndexGeneration).where(IndexGeneration.project_id == pid, IndexGeneration.kind == kind,
+                                                IndexGeneration.status == "active")).one_or_none()
+
+
+def encode(s: Session, pid: str, profile: Profile, value: str, *, background: bool) -> list[float]:
+    conn = s.exec(select(Connection).where(Connection.provider == profile.provider)).first()
+    if not conn:
+        raise ValueError("Missing embedding connection.")
+    route = llm.route_for_connection(conn, profile.model, "embedding")
+    raw = llm.embed_text(route, pid, value, background=background,
+                         manuscript=not background or profile.kind == "memory",
+                         source=not background or profile.kind == "library")
+    return normalized(raw, profile.dimension)
+
+
+def normalized(raw: list, dimension: int) -> list[float]:
+    if (not isinstance(raw, list) or len(raw) != dimension
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in raw)):
+        raise ValueError("Invalid vector.")
+    length = math.hypot(*raw)
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError("Invalid vector norm.")
+    return [v / length for v in raw]
+
+
+def documents(s: Session, pid: str, q: Query) -> list[Document]:
+    if not s.get(Project, pid):
+        raise HTTPException(404, "Unknown book.")
+    policy = access.policy(s, pid)
+    main = q.branch == "main" and q.perspective == "narrator"
+    if policy:
+        access.lock(s, policy, policy.revision)
+        if not main or q.kind == "library":
+            return []
+        scope = access.scope_for(s, policy, q.agent or None, q.chapter)
+        return [Document(m.id, "memory", m.content, m.kind) for m in access.memories(s, scope)]
+    output = []
+    if not main and q.agent:
+        return []
+    if q.kind != "library":
+        records = story.records(s, pid)
+        states, _, _ = story.assess(s, pid, records)
+        if not main:
+            return [Document(r.id, "memory", d["content"], d["conclusion"]) for r in records
+                    if (d := states[r.id])["branch"] == q.branch and d["perspective"] == q.perspective
+                    and d["state"] in ("approved", "partial") and d["decision"] == "approved"
+                    and (q.chapter is None or d["time"] <= q.chapter)]
+        bound = {r.memory_id: states[r.id] for r in records if r.memory_id}
+        for m in s.exec(select(Memory).where(Memory.project_id == pid)):
+            if m.agent_id and (not q.agent or m.agent_id != q.agent):
+                continue
+            if ((q.chapter is not None and m.valid_from_chapter > q.chapter)
+                    or (m.valid_to_chapter is not None and (q.chapter is None or m.valid_to_chapter <= q.chapter))):
+                continue
+            item = bound.get(m.id)
+            if item and (item["state"] not in ("approved", "partial") or item["decision"] != "approved"
+                         or item["branch"] != "main" or item["perspective"] != "narrator"):
+                continue
+            # Downstream research and mixed-source summaries lack an independent embedding grant.
+            allowed = not m.agent_id and m.kind in ("decision", "preference", "fact") and len(m.content) <= 4000
+            if item:
+                allowed &= all("chapter" in r for r in item["refs"]) and not item["depends"]
+            output.append(Document(m.id, "memory", m.content, item["conclusion"] if item else m.kind,
+                                   f"Chapter {m.chapter}" if m.chapter else "", embed=allowed))
+    if q.kind != "memory" and main and not q.agent and q.chapter is None:
+        for fid, fact in story.library(s, pid).items():
+            subject = fact["subject"]
+            selected = next((a for a in fact["accounts"] if a["id"] == fact["selected"]), None)
+            if not selected and not fact["conflict"] and not fact["override"]:
+                continue
+            names = tuple(sorted({n for a in fact["accounts"] if a["basis"] != "fanon" for n in a["aliases"]}))
+            label = f"{subject} · {fact['attribute']} · "
+            if fact["override"]:
+                output.append(Document(fid, "library", label + fact["override"]["value"], "author-defined",
+                                       "Book exception", names, subject))
+            elif selected and selected["basis"] != "fanon":
+                receipt = s.get(SourceReceipt, selected["receipt"])
+                if not receipt:
+                    continue
+                allowed = ("embed" in receipt.details["rights"] and not selected["copied_from"]
+                           and not selected["translation"] and not selected["unseen"])
+                location = f"{selected['title']} / {selected['edition']} r{selected['revision']} / {selected['position']}"
+                output.append(Document(fid, "library", label + selected["value"], fact["status"], location,
+                                       names, subject, allowed, selected["origin"]))
+            elif fact["conflict"]:
+                output.append(Document(fid, "library", label + "Conflicting accounts", "disputed", "", names, subject))
+    return output
+
+
+def tokens(value: str) -> set[str]:
+    words = set()
+    for part in re.findall(r"[\u3040-\u30ff\u3400-\u9fff]+|[^\W_]+", loc.fold(value)):
+        if re.search(r"[\u3040-\u30ff\u3400-\u9fff]", part):
+            words.update(part)
+            words.update(part[i:i+2] for i in range(len(part) - 1))
+        elif part not in {"the", "a", "is", "in", "of", "what", "where", "who", "did", "to", "was"}:
+            words.add(part)
+    return words
+
+
+def lexical(docs: list[Document], query: str) -> dict[str, float]:
+    wanted = tokens(query)
+    bags = {d.key: tokens(" ".join((d.body, *d.aliases))) for d in docs}
+    freq = Counter(t for bag in bags.values() for t in bag & wanted)
+    return {k: sum(math.log1p(len(docs) / freq[t]) for t in sorted(bag & wanted)) / (1 + len(bag) / 60)
+            for k, bag in bags.items() if bag & wanted}
+
+
+def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vector: list) -> dict[str, float]:
+    if not fingerprints:
+        return {}
+    if s.get_bind().dialect.name == "postgresql":
+        # Portable JSON at rest. Materialize only authorized hashes before exact pgvector distance.
+        sql = text("""
+            WITH eligible AS MATERIALIZED (
+                SELECT fingerprint, "values" AS v FROM indexvector
+                 WHERE project_id=:pid AND generation_id=:gid AND fingerprint = ANY(:allowed)
+            )
+            SELECT fingerprint, 1 - (CAST(CAST(v AS text) AS public.vector)
+                OPERATOR(public.<=>) CAST(:query AS public.vector)) AS similarity
+              FROM eligible ORDER BY similarity DESC, fingerprint LIMIT 120
+        """)
+        result = s.execute(sql, {"pid": generation.project_id, "gid": generation.id,
+                                 "allowed": sorted(fingerprints), "query": json.dumps(vector)})
+        return {key: float(score) for key, score in result}
+    rows = s.exec(select(IndexVector).where(IndexVector.project_id == generation.project_id,
+                  IndexVector.generation_id == generation.id, col(IndexVector.fingerprint).in_(fingerprints)))
+    return {r.fingerprint: sum(x * y for x, y in zip(normalized(r.values, len(vector)), vector, strict=True))
+            for r in rows}
+
+
+def ordered(scores: dict[str, float]) -> list[str]:
+    return sorted(scores, key=lambda k: (-scores[k], k))[:120]
+
+
+def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "") -> list[dict]:
+    query = expanded or q.query
+    terms = loc.fold(query)
+    by_id = {d.key: d for d in docs}
+    structured = {d.key for d in docs if d.subject and any(
+        loc.contains(terms, loc.fold(name)) for name in (d.subject, *d.aliases))}
+    channels = {}
+    if q.mode != "vector":
+        words = lexical(docs, query)
+        channels["structured"] = sorted(structured, key=lambda k: (-words.get(k, 0), k))[:80]
+        channels["lexical"] = ordered(words)
+    ranks: dict[str, dict] = defaultdict(dict)
+    if q.mode != "lexical":
+        # Separate profiles need independent ranks. Cosines are not comparable across models.
+        for kind in ("memory", "library"):
+            scores = {k: v for k, v in semantic.items() if k in by_id and by_id[k].kind == kind and v > 0}
+            for n, key in enumerate(ordered(scores), 1):
+                ranks[key]["vector"] = n
+    for name, keys in channels.items():
+        for n, key in enumerate(keys, 1):
+            ranks[key][name] = n
+    fused = {k: sum(1 / (60 + pos) for pos in positions.values()) for k, positions in ranks.items()}
+    shortlist = sorted(ranks, key=lambda k: ("structured" not in ranks[k], -fused[k], k))[:80]
+    # Deterministic rerank on a bounded pool, without sending evidence to a second model.
+    def priority(k: str):
+        phrase = loc.fold(q.query) in loc.fold(by_id[k].body)
+        bonus = 0.004 if phrase and q.mode == "hybrid" else 0
+        return "structured" not in ranks[k], -fused[k] - bonus, k
+
+    result = []
+    seen = set()
+    remaining = q.budget
+    for key in sorted(shortlist, key=priority):
+        d = by_id[key]
+        identity = rr.norm(d.body)
+        cost = len((d.body + d.locator).encode())
+        if identity in seen or cost > remaining:
+            continue
+        seen.add(identity)
+        remaining -= cost
+        result.append({"id": d.key, "kind": d.kind, "text": d.body, "status": d.status,
+                       "locator": d.locator, "ranks": ranks[key], "rrf": round(fused[key], 7)})
+        if len(result) == q.limit:
+            break
+    return result
+
+
+def resolve(s: Session, pid: str, q: Query, docs: list[Document]) -> tuple[str, list]:
+    query = loc.fold(q.query)
+    expanded = [q.query]
+    ambiguous: list[str] = []
+    if q.branch == "main" and q.perspective == "narrator" and not q.agent and q.chapter is None and not access.policy(s, pid):
+        scope = "book/" + pid
+        release, aliases = loc.pinned(s, scope)
+        profiles = [loc.profile(s, scope)]
+        if release:
+            from ..models import UniverseRelease
+
+            row = s.get(UniverseRelease, release)
+            if row:
+                profiles.append(loc.profile(s, "library/" + row.universe_id))
+        matched = set()
+        for profile in profiles:
+            for hit in loc.matches(profile, aliases, q.query, "", ""):
+                if hit["match"] in matched:
+                    continue
+                matched.add(hit["match"])
+                if hit["ambiguous"]:
+                    ambiguous.extend(t["preferred"] for t in hit["choices"])
+                else:
+                    term = hit["choices"][0]
+                    expanded.extend([term["preferred"], term["original"]])
+    names: dict[str, set] = defaultdict(set)
+    for d in docs:
+        for name in d.aliases:
+            if loc.contains(query, loc.fold(name)):
+                names[loc.fold(name)].add(d.subject)
+    for subjects in names.values():
+        if len(subjects) > 1 and not any(loc.contains(query, loc.fold(n)) for n in subjects):
+            ambiguous.extend(subjects)
+    return " ".join(expanded), sorted(set(ambiguous))
+
+
+def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> tuple[dict, dict]:
+    scores = {}
+    coverage = {}
+    queries: dict[tuple, list] = {}
+    for kind in ("memory", "library"):
+        eligible = [d for d in docs if d.kind == kind and d.embed]
+        if not eligible:
+            continue
+        generation = active(s, pid, kind)
+        if not generation:
+            coverage[kind] = "no active index"
+            continue
+        try:
+            profile = Profile(**generation.profile)
+            allowed = {d.fingerprint for d in eligible}
+            indexed = set(s.exec(select(IndexVector.fingerprint).where(
+                IndexVector.project_id == pid, IndexVector.generation_id == generation.id,
+                col(IndexVector.fingerprint).in_(allowed))))
+            if not indexed:
+                coverage[kind] = "awaiting refresh"
+                continue
+            route = (profile.provider, profile.model, profile.version, profile.dimension, profile.languages)
+            if route not in queries:
+                queries[route] = encode(s, pid, profile, query, background=False)
+            query_vector = queries[route]
+            with s.begin_nested():
+                distances = exact(s, generation, indexed, query_vector)
+            scores.update({d.key: distances[d.fingerprint] for d in eligible if d.fingerprint in distances})
+            coverage[kind] = "ready" if indexed == allowed else "partial"
+        except Exception:
+            coverage[kind] = "unavailable"
+    return scores, coverage
+
+
+def search(s: Session, pid: str, q: Query) -> dict:
+    docs = documents(s, pid, q)
+    expanded, ambiguous = resolve(s, pid, q, docs)
+    if ambiguous:
+        return {"hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
+    scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query)
+    fallback = q.mode != "lexical" and not scores
+    if coverage and any(v != "no active index" for v in coverage.values()):
+        # A grant, release or manuscript may change during a slow provider request.
+        s.expire_all()
+        current = documents(s, pid, q)
+        if set(docs) != set(current) or resolve(s, pid, q, current) != (expanded, ambiguous):
+            raise HTTPException(409, "Search scope changed. Run the search again.")
+    effective = q.model_copy(update={"mode": "lexical"}) if fallback and q.mode == "hybrid" else q
+    return {"hits": rank(docs, effective, scores, expanded=expanded), "ambiguity": [],
+            "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}

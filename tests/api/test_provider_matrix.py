@@ -34,7 +34,8 @@ def test_catalog_has_explicit_capabilities():
         operations = p["operations"]
         assert operations["text"] == (p["id"] in TEXT)
         assert operations["vision"] == ("model-dependent" if p["id"] in ("ollama", "openai") else "unsupported")
-        assert all(operations[k] == "unsupported" for k in ("ocr", "embeddings"))
+        assert operations["ocr"] == "unsupported"
+        assert operations["embeddings"] == ("model-dependent" if p["id"] in ("ollama", "openai") else "unsupported")
         if p["id"] not in TEXT:
             with pytest.raises(llm.LLMError):
                 llm.client_for(llm.Route(p["id"], ""))

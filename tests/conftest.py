@@ -33,6 +33,7 @@ def job_pool(monkeypatch):
 
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-test")
     monkeypatch.setattr(jobs, "_pool", pool)
+    monkeypatch.setattr(jobs, "_index_pool", pool)
     yield lambda: pool.shutdown(wait=True, cancel_futures=True)
     pool.shutdown(wait=True, cancel_futures=True)
 

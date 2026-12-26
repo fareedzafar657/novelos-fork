@@ -30,6 +30,8 @@ def recover_interrupted(*, inline: bool = False) -> dict:
     import server.agents.onboard
     import server.agents.runtime  # noqa: F401
 
+    from .services import index_jobs
+
     to_resume: list[str] = []
     with Session(engine()) as s:
         runs = s.exec(select(Run).where(col(Run.status).in_(("queued", "running")))).all()
@@ -54,6 +56,8 @@ def recover_interrupted(*, inline: bool = False) -> dict:
         for t in tasks:
             t.status, t.progress, t.finished_at = "failed", INTERRUPTED, now()
             s.add(t)
+        s.flush()
+        index_jobs.recover(s)
         s.commit()
     for rid in to_resume:
         jobs.resume(rid, inline=inline)

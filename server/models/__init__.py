@@ -13,6 +13,7 @@ from .book import (
     Project,
 )
 from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
+from .indexes import IndexGeneration, IndexVector
 from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
 from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
@@ -47,6 +48,8 @@ __all__ = [
     "DispatchConfig",
     "EvidenceClaim",
     "EvidenceManifest",
+    "IndexGeneration",
+    "IndexVector",
     "LanguageProfile",
     "Media",
     "Memory",

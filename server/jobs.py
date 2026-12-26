@@ -34,7 +34,8 @@ _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-agent")
 # on resume and on retry. Retry re-submits with the same input (and the checkpoint, so a failed
 # draft continues from its last saved beat).
 
-RESUMABLE = frozenset({"draft", "import"})
+RESUMABLE = frozenset({"draft", "import", "index"})
+_index_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="novel-os-index")
 MAX_RESUMES = 2
 
 Builder = Callable[[Run], Callable[[str], dict]]
@@ -138,7 +139,7 @@ def submit(project_id: str, task: str, fn: Callable[[str], dict], *, agent_id: s
         s.commit()
         s.refresh(run)
     events.publish(project_id, "run.updated", {"id": run.id, "status": run.status, "task": task})
-    _pool.submit(_execute, run.id, project_id, fn)
+    (_index_pool if task == "index" else _pool).submit(_execute, run.id, project_id, fn)
     return run
 
 
@@ -146,7 +147,7 @@ def _dispatch(run: Run, fn: Callable[[str], dict], inline: bool) -> None:
     if inline:
         _execute(run.id, run.project_id, fn)
     else:
-        _pool.submit(_execute, run.id, run.project_id, fn)
+        (_index_pool if run.task == "index" else _pool).submit(_execute, run.id, run.project_id, fn)
 
 
 def retry(old: Run, *, inline: bool = False) -> Run:
