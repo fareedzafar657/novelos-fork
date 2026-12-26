@@ -4,7 +4,9 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type JSONContent } from "@tiptap/react";
 import { BlockIdentity } from "./block-identity";
 import StarterKit from "@tiptap/starter-kit";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { EvidenceDrawer } from "@/components/research/evidence-drawer";
+import type { SelectionRef } from "@/lib/api/evidence";
 import { type Highlight, SUGGESTION_CLICK, SuggestionHighlights, suggestionCss, suggestionKey } from "./suggestions";
 
 /** Tiptap prose editor. Loaded with next/dynamic (ssr:false) by the writing screen. */
@@ -62,8 +64,9 @@ export function docToText(doc: JSONContent): string {
 
 export default function ProseEditor({
   initialDoc, initialText, onChange, placeholder = "Begin the chapter…",
-  highlights, activeHighlight = null, onHighlightClick,
+  evidence, highlights, activeHighlight = null, onHighlightClick,
 }: {
+  evidence?: { id: string; number: number; revision: number; ready: boolean };
   initialDoc: Record<string, unknown>;
   initialText: string;
   onChange: (doc: JSONContent, text: string) => void;
@@ -73,6 +76,10 @@ export default function ProseEditor({
   activeHighlight?: string | null;
   onHighlightClick?: (id: string) => void;
 }) {
+  const [review, setReview] = useState<{ anchor: SelectionRef; from: number; to: number; scroll: number }>();
+  const [problem, setProblem] = useState("");
+  const [marked, setMarked] = useState(false);
+  const stale = !!review && (!evidence?.ready || review.anchor.revision !== evidence.revision);
   const hasDoc = initialDoc && (initialDoc as JSONContent).type === "doc";
   const editor = useEditor({
     immediatelyRender: false,
@@ -86,15 +93,21 @@ export default function ProseEditor({
   });
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
-    editor.view.dispatch(editor.state.tr.setMeta(suggestionKey, { items: highlights ?? [], active: activeHighlight }));
+    const items = marked && review && !stale
+      ? [...(highlights ?? []), { id: "evidence", quote: review.anchor.quote }]
+      : highlights ?? [];
+    editor.view.dispatch(editor.state.tr.setMeta(suggestionKey, { items, active: activeHighlight }));
     if (activeHighlight) {
       editor.view.dom.querySelector(`[data-suggestion-id="${activeHighlight}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-  }, [editor, highlights, activeHighlight]);
+  }, [editor, highlights, activeHighlight, marked, review, stale]);
   useEffect(() => {
     if (!editor || !onHighlightClick) return;
     const dom = editor.view.dom;
-    const fn = (e: Event) => onHighlightClick((e as CustomEvent<string>).detail);
+    const fn = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (id !== "evidence") onHighlightClick(id);
+    };
     dom.addEventListener(SUGGESTION_CLICK, fn);
     return () => dom.removeEventListener(SUGGESTION_CLICK, fn);
   }, [editor, onHighlightClick]);
@@ -108,6 +121,39 @@ export default function ProseEditor({
         .prose-book ul { list-style: disc; padding-left: 1.4em; } .prose-book ol { list-style: decimal; padding-left: 1.4em; }
         .prose-book hr { border: 0; text-align: center; margin: 2em 0; } .prose-book hr::after { content: "* * *"; color: var(--color-muted); }
       `}</style>
+      {editor && evidence && <div className="sticky top-0 z-10 mb-3 bg-sheet py-1 text-[13px]">
+        <button type="button" className="rounded-lg border border-rule px-3 py-1.5 font-semibold"
+          onMouseDown={e => e.preventDefault()} onClick={() => {
+            const { from, to } = editor.state.selection;
+            const quote = editor.state.doc.textBetween(from, to, "\n\n", "\n");
+            const offset = initialText.indexOf(quote);
+            if (!evidence.ready) return setProblem("Wait for the chapter to save.");
+            if (!quote.trim() || quote.length > 2000 || offset < 0 || initialText.lastIndexOf(quote) !== offset)
+              return setProblem("Select a unique saved passage of up to 2,000 characters.");
+            setProblem("");
+            setMarked(false);
+            const scroll = editor.view.dom.closest(".overflow-y-auto")?.scrollTop ?? 0;
+            setReview({ from, to, scroll, anchor: { number: evidence.number, revision: evidence.revision,
+              start: Array.from(initialText.slice(0, offset)).length, quote } });
+          }}>Inspect selection</button>
+        {problem && <span role="alert" className="ml-2 text-fail">{problem}</span>}
+        {review && <div className="fixed right-3 bottom-3 z-40 max-h-[48vh] w-[min(94vw,25rem)] overflow-auto shadow-xl xl:top-24 xl:max-h-[78vh]">
+          <EvidenceDrawer key={JSON.stringify(review.anchor)} id={evidence.id} anchor={review.anchor} stale={stale} mark={setMarked}
+            close={() => {
+              setReview(undefined);
+              setMarked(false);
+              if (stale || editor.isDestroyed) return;
+              const checked = editor.state.doc;
+              requestAnimationFrame(() => {
+                if (editor.isDestroyed || editor.state.doc !== checked) return;
+                editor.commands.setTextSelection({ from: review.from, to: review.to });
+                editor.view.focus();
+                const pane = editor.view.dom.closest(".overflow-y-auto");
+                if (pane) pane.scrollTop = review.scroll;
+              });
+            }} />
+        </div>}
+      </div>}
       <EditorContent editor={editor} />
     </>
   );

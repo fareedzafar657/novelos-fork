@@ -10,10 +10,19 @@ from sqlmodel import Session, col, select
 
 from .. import events
 from ..db import get_session
-from ..models import EvidenceClaim, Project, ReviewPolicy, Translation, Universe, UniverseMembership, UniverseRelease
+from ..models import (
+    EvidenceClaim,
+    Project,
+    ReviewPolicy,
+    SourceReceipt,
+    Translation,
+    Universe,
+    UniverseMembership,
+    UniverseRelease,
+)
 from ..models.base import now
 from ..models.universe_schema import UniverseRuleSet
-from ..services import localization, source_inventory
+from ..services import evidence_context, localization, source_inventory
 from ..services import release_review as rr
 from . import glossary
 from .universes import _commit, _membership, _release, private, publish, snapshot
@@ -325,3 +334,32 @@ def resolve(pid: str, data: Lookup, s: Session = Depends(get_session)):
         return {"status": "ambiguous" if subjects else "unknown", "subjects": sorted(subjects), "facts": []}
     return {"status": "matched", "subjects": sorted(subjects),
             "facts": [f for f in facts.values() if f["subject"] in subjects]}
+
+
+def citation(s: Session, account: dict) -> dict:
+    """Use the same rights and current-unit checks as the translation workbench."""
+    a = account
+    result = {k: a[k] for k in ("id", "origin", "basis", "family", "rank", "quality", "value",
+                                 "receipt", "unit", "direct", "copied_from", "unseen")}
+    result["locator"] = f"{a['title']} · {a['edition']} r{a['revision']} · {a['language']} · {a['position']}"
+    if a["unit"]:
+        receipt = s.get(SourceReceipt, a["receipt"])
+        if receipt:
+            try:
+                text, meta = glossary.evidence(s, receipt.scope, glossary.Unit(receipt=receipt.id, unit=a["unit"]))
+                if meta["position"] == a["position"]:
+                    result.update(preview=text[:600], box=meta["box"])
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404, 409):
+                    raise
+    return result
+
+
+@router.post(BOOK + "/context")
+def research_context(pid: str, data: evidence_context.Inquiry, s: Session = Depends(get_session)):
+    return evidence_context.assemble(s, pid, data, lambda a: citation(s, a))
+
+
+@router.post(BOOK + "/review")
+def review_selection(pid: str, data: evidence_context.Decision, s: Session = Depends(get_session)):
+    return evidence_context.decide(s, pid, data, lambda a: citation(s, a))

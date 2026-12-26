@@ -1,0 +1,30 @@
+import { expect, test } from "@playwright/test";
+import { createBook, getChapter } from "./helpers";
+
+test("review returns to the exact text and refuses moved selections", async ({ request, page }) => {
+  const id = await createBook(request, "Evidence review");
+  const url = `/api/projects/${id}`;
+  const text = "Rin examined the lantern.";
+  expect((await request.post(url + "/chapters", { data: { text } })).ok()).toBeTruthy();
+  expect((await request.post(url + "/memory", { data: { content: "The lantern was green." } })).ok()).toBeTruthy();
+  await page.goto(`/p/${id}/research`);
+  await page.getByLabel("Evidence question").fill("unrecorded");
+  await page.getByRole("button", { name: "Check evidence" }).click();
+  await expect(page.getByText(/Leave the answer unknown/)).toBeVisible();
+  await page.goto(`/p/${id}/write/1`);
+  const editor = page.locator(".prose-book");
+  await expect(editor).toHaveText(text);
+  await editor.click();
+  await editor.press("Control+a");
+  await page.getByRole("button", { name: "Inspect selection" }).click();
+  await page.getByRole("button", { name: "Check evidence" }).click();
+  await expect(page.getByText("The lantern was green.", { exact: true }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeFocused();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(text);
+  expect((await getChapter(request, id, 1)).text).toBe(text);
+  await page.getByRole("button", { name: "Inspect selection" }).click();
+  await editor.press("End");
+  await editor.press("x");
+  await expect(page.getByText(/chapter changed/i)).toBeVisible();
+});

@@ -236,7 +236,8 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
                 {mode === "revise" && <ChapterFindings id={id} n={n} />}
                 {/* Kept mounted in Plan mode so unsaved prose never resets. */}
                 <div className={mode === "plan" ? "hidden" : undefined}>
-                  <ProseEditor initialDoc={c.doc} initialText={c.text} onChange={onEditorChange}
+                  <ProseEditor evidence={c.revision == null ? undefined : { id, number: n, revision: c.revision, ready: save === "saved" || save === "idle" }}
+                    initialDoc={c.doc} initialText={c.text} onChange={onEditorChange}
                     highlights={highlights} activeHighlight={activeSugg} onHighlightClick={setActiveSugg} />
                 </div>
               </div>

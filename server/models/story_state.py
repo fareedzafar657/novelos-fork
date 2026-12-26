@@ -15,3 +15,10 @@ class StoryRecord(SQLModel, table=True):
 class StoryPolicy(SQLModel, table=True):
     project_id: str = Field(primary_key=True, foreign_key="project.id", ondelete="CASCADE")
     settings: dict = json_field()
+
+
+class FindingReview(SQLModel, table=True):
+    """Book-private review history, never a shared claim or an agent instruction."""
+    id: str = Field(primary_key=True)
+    project_id: str = fk("project")
+    history: list = json_field([])

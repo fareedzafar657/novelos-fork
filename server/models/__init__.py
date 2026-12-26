@@ -17,7 +17,7 @@ from .indexes import IndexGeneration, IndexVector
 from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
 from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
-from .story_state import StoryPolicy, StoryRecord
+from .story_state import FindingReview, StoryPolicy, StoryRecord
 from .studio import (
     BookMetadata,
     Connection,
@@ -48,6 +48,7 @@ __all__ = [
     "DispatchConfig",
     "EvidenceClaim",
     "EvidenceManifest",
+    "FindingReview",
     "IndexGeneration",
     "IndexVector",
     "LanguageProfile",
