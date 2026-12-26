@@ -25,10 +25,12 @@ from ..models import (
     CoverDesign,
     DispatchAttempt,
     DispatchConfig,
+    LanguageProfile,
     Media,
     Project,
     RetentionRecord,
     Thread,
+    Translation,
     VersionDecision,
 )
 from ..models.base import now
@@ -345,6 +347,8 @@ def preview(s: Session, item: RetentionRecord) -> dict:
     info["shared"] = _shared(s, item) if item.kind == "media" else 0
     info["dependencies"] = {name: len(values) for name, values in data.get("rows", {}).items() if values}
     info["chapter_id"] = data.get("chapter", {}).get("id", data.get("chapter_id"))
+    if item.kind in ("chapter", "project"):
+        info["dependencies"]["translations"] = len(s.exec(_translations(pid, item)).all())
     if item.kind == "project":
         from .source_inventory import inventory as source_rows
 
@@ -377,6 +381,13 @@ def children(s: Session, pid: str):
                   col(RetentionRecord.kind).in_(("chapter", "scene", "media")))).all()
 
 
+def _translations(pid: str, item: RetentionRecord):
+    query = select(Translation.id).where(Translation.scope == "book/" + pid)
+    if item.kind == "chapter":
+        query = query.where(Translation.chapter_key == item.payload["chapter"]["id"])
+    return query
+
+
 def purge(s: Session, item: RetentionRecord, confirmation: str) -> None:
     info = preview(s, item)
     if not info["available"] or info["confirmation"] != confirmation:
@@ -389,6 +400,9 @@ def purge(s: Session, item: RetentionRecord, confirmation: str) -> None:
         path = _directory(item.id, True)
         from .source_inventory import inventory, remove
 
+        profile = s.get(LanguageProfile, "book/" + pid)
+        if profile:
+            s.delete(profile)
         remove(s, inventory(s, "book/" + pid))
         for child in children(s, pid):
             s.delete(child)
@@ -397,6 +411,8 @@ def purge(s: Session, item: RetentionRecord, confirmation: str) -> None:
         path = file_path(m)
         if path.resolve().parent != _directory(pid) or path.is_symlink():
             raise HTTPException(409, "Unsafe media path.")
+    if item.kind in ("chapter", "project"):
+        s.execute(sa.delete(Translation).where(col(Translation.id).in_(_translations(pid, item))))
     # Keep only a receipt, never prose, titles, permission grants or private filenames.
     item.payload = {"category": item.kind}
     item.kind = "purged"

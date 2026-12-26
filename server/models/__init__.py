@@ -12,6 +12,7 @@ from .book import (
     PlotThread,
     Project,
 )
+from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
 from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
 from .studio import (
@@ -41,6 +42,7 @@ __all__ = [
     "Disclosure",
     "DispatchAttempt",
     "DispatchConfig",
+    "LanguageProfile",
     "Media",
     "Memory",
     "Message",
@@ -56,6 +58,7 @@ __all__ = [
     "SourcePreview",
     "SourceReceipt",
     "Thread",
+    "Translation",
     "Universe",
     "UniverseMembership",
     "UniverseRelease",

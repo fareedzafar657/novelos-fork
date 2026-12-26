@@ -1,0 +1,31 @@
+import { expect, test } from "@playwright/test";
+
+test("compare a Japanese chapter and an English passage without replacing the manuscript", async ({ page, request }) => {
+  const book = await (await request.post("/api/projects", { data: { title: "Signal" } })).json();
+  const path = "/api/projects/" + book.id + "/chapters";
+  await request.post(path, { data: { text: "日没後だけ", title: "Signal" } });
+  await page.goto("/languages");
+  const button = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await page.getByLabel("Translation workspace").selectOption("book/" + book.id);
+  await page.getByText(/Language preferences and glossary/).click();
+  await button("Add term");
+  await page.getByLabel("Original", { exact: true }).fill("日没");
+  await page.getByLabel("Preferred", { exact: true }).fill("dusk");
+  await button("Save preferences");
+  await expect(page.getByText(/glossary .*version 1/)).toBeVisible();
+  await page.getByLabel("Original material").selectOption("chapter");
+  await page.getByRole("combobox", { name: "Chapter", exact: true }).selectOption("1");
+  await button("Check terms");
+  await expect(page.getByText("日没 → dusk")).toBeVisible();
+  await page.getByLabel("Translation", { exact: true }).fill("At dusk");
+  await button("Save alternative");
+  await expect(page.getByRole("article")).toContainText("omitted qualifier (after)");
+  await page.getByLabel("Original material").selectOption("passage");
+  await button("Swap languages");
+  await page.getByLabel("Original passage").fill("Only after dusk");
+  await page.getByLabel("Translation", { exact: true }).fill("日没後だけ");
+  await button("Save alternative");
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page.getByRole("article").first()).not.toContainText("omitted qualifier");
+  expect((await (await request.get(path + "/1")).json()).text).toBe("日没後だけ");
+});

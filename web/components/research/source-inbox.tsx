@@ -90,7 +90,7 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
       onChange={e => set({ ...data, [key]: e.target.value })} /></Field>;
   const managed = data.storage === "managed";
   const wiki = data.storage === "wiki";
-  const rights = wiki ? ["fetch", "retain", "extract"] : [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed", ...(managed ? ["vision"] : [])])];
+  const rights = wiki ? ["fetch", "retain", "extract", "translate"] : [managed ? "retain" : "inspect", ...(voice ? ["style"] : reading ? [] : ["extract", "quote", "embed", ...(managed ? ["vision", "translate"] : [])])];
   return <section className={panel}>
     <h2 className="font-display text-xl font-bold">{preview.data ? "Review registration" : "New source"}</h2>
     <p className="text-sm text-body">{purposes[purpose]} / {name}</p>
@@ -135,12 +135,13 @@ function Registration({ root, purpose, name, rows, cancel, done }: {
           <p className="text-sm">{wiki ? "Registration saves permissions only. Running extraction later contacts the site and stores its text." : managed ? "Preview sends a fingerprint. Confirmation uploads the file." :
             "Preview reads the external file to verify its identity."} Select permitted uses.</p>
           <div className="flex flex-wrap gap-3">{rights.map((right, i) => <label key={right} className="text-sm">
-            <input type="checkbox" required={wiki || !i} checked={data.rights.includes(right)} onChange={e => set({
+            <input type="checkbox" required={(wiki && i < 3) || !i} checked={data.rights.includes(right)} onChange={e => set({
               ...data, rights: e.target.checked ? [...data.rights, right] : data.rights.filter(r => r !== right),
-            })} /> {right}{(wiki || !i) && " (required)"}
+            })} /> {right}{((wiki && i < 3) || !i) && " (required)"}
           </label>)}</div>
         </>}
         {data.rights.includes("vision") && <p className="text-sm">Vision also requires extraction. Each model request needs separate approval for the selected region.</p>}
+        {data.rights.includes("translate") && <p className="text-sm">Allow model translation of extracted text with separate confirmation for each request.</p>}
         <Button type="submit" disabled={preview.isPending}>Preview source</Button>
         <Button variant="ghost" onClick={cancel}>Cancel</Button>
       </fieldset>

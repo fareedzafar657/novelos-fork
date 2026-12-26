@@ -261,3 +261,20 @@ def inspect_regions(route: Route, scope: str, images: list[str], script: str) ->
         counts = result.get("usage") or {}
         usage.update(input=counts.get("prompt_tokens"), output=counts.get("completion_tokens"))
         return json.loads(result["choices"][0]["message"]["content"])
+
+
+def translate(route: Route, scope: str, source: bool, system: str, user: str) -> str:
+    """One explicit translation request. No agent context or automatic retries."""
+    client = client_for(route, 8192)
+    if client.provider_name != route.provider or client.model != route.model:
+        raise LLMError("Translation route changed.")
+    base = route.base_url
+    if route.provider == "ollama":
+        base = base or os.getenv("OLLAMA_BASE_URL", ollama_local_base())
+    with dispatch.attempt(route.provider, "translation", project=scope, model=route.model, task="translation",
+                          base=base, input_bytes=len(system.encode()) + len(user.encode()),
+                          output_bound=8192, manuscript=not source, source=source) as usage:
+        try:
+            return client._complete_once(system=system, user=user)
+        finally:
+            usage.update(client.last_usage or {})

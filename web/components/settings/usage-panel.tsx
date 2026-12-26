@@ -33,9 +33,9 @@ export function UsagePanel({ providers }: { providers: ProviderInfo[] }) {
     <summary className="cursor-pointer font-semibold text-ink">Permissions and spending</summary>
     {open && <>
       <p className="my-3">Processing starts off. Approve each operation separately. Queued jobs, including agent runs,
-        use background access. Library vision uses the studio budget. Book research uses the selected book budget. Private notes stay local.</p>
+        use background access. Library vision and translation use the studio budget. Book research uses the selected book budget. Private notes stay local.</p>
       <label>Workspace<select className={field} value={scope} onChange={e => setScope(e.target.value)}>
-        <option value="studio">Studio tests, playground and library vision</option>
+        <option value="studio">Studio tests, playground and library processing</option>
         {projects.data?.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
       </select></label>
       {projects.isError && <p role="alert">Could not load books.</p>}
@@ -65,7 +65,7 @@ function Controls({ scope, providers }: { scope: string; providers: ProviderInfo
     const form = new FormData(e.currentTarget);
     fn(name => String(form.get(name) ?? "").trim());
   };
-  const text = ["test", "text", "playground"].includes(op);
+  const text = ["test", "text", "playground", "translation"].includes(op);
   const routes = op === "web" ? ["browser", "duckduckgo", "brave", "tavily"] :
     op === "audio" ? ["openai", "elevenlabs"] : op === "embedding" ? ["ollama"] :
     op === "vision" ? ["ollama", "openai"] :
@@ -122,7 +122,7 @@ function Controls({ scope, providers }: { scope: string; providers: ProviderInfo
           <label>Operation<select className={field} value={op} onChange={e => {
             setOp(e.target.value); setBilling("metered"); setPricing("fixed");
           }}>
-            {(studio ? ["test", "playground", "vision"] : ["text", "vision", "image", "audio", "embedding", "web"]).map(o =>
+            {(studio ? ["test", "playground", "vision", "translation"] : ["text", "vision", "translation", "image", "audio", "embedding", "web"]).map(o =>
               <option key={o}>{o}</option>)}
           </select></label>
           <label>Provider<select key={op} name="route" className={field} required defaultValue="">
@@ -131,7 +131,7 @@ function Controls({ scope, providers }: { scope: string; providers: ProviderInfo
           </select></label>
           {!studio && <label>Restrict to task<input name="task" className={field} placeholder="All tasks" /></label>}
           {op !== "web" && <label>Model ID<input name="model" className={field} placeholder="Any model"
-            required={op === "vision" || (text && billing === "metered" && pricing === "tokens")} /></label>}
+            required={op === "translation" || op === "vision" || (text && billing === "metered" && pricing === "tokens")} /></label>}
           <label>Billing<select className={field} value={billing} onChange={e => setBilling(e.target.value)}>
             <option value="metered">Metered</option>
             {text && <option value="subscription">CLI subscription</option>}
@@ -146,10 +146,10 @@ function Controls({ scope, providers }: { scope: string; providers: ProviderInfo
               {n === "fixed" ? "Conservative cost per call" : n + " price per million"} in USD
               <input className={field} name={n} type="number" min="0.000001" step="0.000001" required /></label>)}
           </>}
-          {!studio && op !== "vision" && <label><input type="checkbox" name="background" /> Approve background only</label>}
+          {!studio && op !== "vision" && op !== "translation" && <label><input type="checkbox" name="background" /> Approve background only</label>}
           {op !== "test" && <>
             <p className="text-xs">Mixed prompts require both permissions. Each approval covers one execution mode.</p>
-            <label><input type="checkbox" name="manuscript" /> Allow manuscript content</label>
+            {(!studio || op !== "translation") && <label><input type="checkbox" name="manuscript" /> Allow manuscript content</label>}
             <label><input type="checkbox" name="source" /> Allow source material</label>
           </>}
           <Button type="submit" size="sm">Approve operation</Button>

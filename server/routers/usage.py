@@ -17,6 +17,8 @@ def usage(scope: str, session: Session = Depends(get_session)) -> dict:
 @router.put("/{scope}")
 def configure(scope: str, body: dispatch.Policy) -> dispatch.Policy:
     for grant in body.grants:
-        if grant.operation != "vision" and (scope == dispatch.STUDIO) != (grant.operation in ("test", "playground")):
+        if scope == dispatch.STUDIO and grant.operation == "translation" and grant.manuscript:
+            raise HTTPException(422, "Only source translations belong to the library.")
+        if grant.operation not in ("vision", "translation") and (scope == dispatch.STUDIO) != (grant.operation in ("test", "playground")):
             raise HTTPException(422, "Choose the correct project or studio scope.")
     return dispatch.save(scope, body)

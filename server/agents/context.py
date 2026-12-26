@@ -198,6 +198,12 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         user_parts.append(f"## End of the previous chapter (ch {prev.number})\n...{last_words(prev.text)}")
 
     hay = " ".join([query, (ch.text[-6000:] if ch and ch.text else ""), instruction, transcript])
+    if task in ("draft", "revise", "edit", "voice"):
+        from ..services.localization import writing_guide
+
+        terminology = writing_guide(session, project_id, hay)
+        if terminology:
+            user_parts.append(terminology)
     codex = relevant_codex(session, project_id, hay)
     if codex:
         user_parts.append("## Codex\n" + "\n".join(

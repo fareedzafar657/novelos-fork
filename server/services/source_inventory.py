@@ -36,8 +36,8 @@ class Registration(BaseModel):
     path: str = ""
     filename: str = ""
     digest: str = Field(default="", pattern="^([0-9a-f]{64})?$")
-    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style", "fetch", "vision"]] = Field(
-        default_factory=list, max_length=6)
+    rights: list[Literal["retain", "inspect", "extract", "quote", "embed", "style", "fetch", "vision", "translate"]] = Field(
+        default_factory=list, max_length=7)
 
     @model_validator(mode="after")
     def permissions(self):
@@ -57,7 +57,7 @@ class Registration(BaseModel):
         elif self.destination != "reading":
             allowed.update(("quote", "embed", "extract"))
             if self.storage == "managed" and "extract" in self.rights:
-                allowed.add("vision")
+                allowed.update(("vision", "translate"))
         if self.storage == "wiki":
             parsed = urlsplit(self.url)
             params = parse_qs(parsed.query, keep_blank_values=True)
@@ -66,9 +66,9 @@ class Registration(BaseModel):
                     or not self.revision.isascii() or not self.revision.isdigit()
                     or params.get("oldid") != [self.revision] or set(params) - {"title", "oldid"}
                     or len(params.get("title", [])) > 1
-                    or set(self.rights) != {"fetch", "extract", "retain"}):
+                    or set(self.rights) - {"translate"} != {"fetch", "extract", "retain"}):
                 raise ValueError("Use a permanent HTTPS wiki link with ?oldid= matching the revision and all three permissions.")
-            allowed.add("fetch")
+            allowed.update(("fetch", "translate"))
         elif self.storage != "managed":
             allowed.remove("retain")
         if self.storage == "reference":

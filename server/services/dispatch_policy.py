@@ -38,7 +38,7 @@ class Strict(BaseModel):
 
 class Grant(Strict):
     provider: str = Field(min_length=1, max_length=100)
-    operation: Literal["text", "test", "playground", "embedding", "image", "audio", "web", "vision"]
+    operation: Literal["text", "test", "playground", "embedding", "image", "audio", "web", "vision", "translation"]
     model: str = Field(default="", max_length=200)
     task: str = Field(default="", max_length=80)
     background: bool = False
@@ -52,11 +52,15 @@ class Grant(Strict):
 
     @model_validator(mode="after")
     def valid(self):
+        if self.operation == "translation" and (not self.model.strip() or self.provider not in caps.TEXT
+                                                or self.background or not (self.manuscript or self.source)
+                                                or self.task not in ("", "translation")):
+            raise ValueError("Approve an interactive translation model and content category.")
         if self.operation == "vision" and (not self.model.strip() or self.provider not in ("ollama", "openai")
                                            or not self.source or self.background):
             raise ValueError("Vision requires an exact model and interactive source permission.")
         if self.billing == "subscription" and (self.provider not in caps.CLI or self.operation not in
-                                                ("text", "test", "playground")):
+                                                ("text", "test", "playground", "translation")):
             raise ValueError("Only subscription CLI text routes qualify.")
         if self.billing == "local" and self.provider != "ollama":
             raise ValueError("Only loopback Ollama can use local billing.")
@@ -65,7 +69,7 @@ class Grant(Strict):
         if self.billing == "metered" and self.fixed and (self.input_rate or self.output_rate):
             raise ValueError("Choose per-call or token pricing.")
         if self.billing == "metered" and not self.fixed and not (
-            self.operation in ("text", "test", "playground") and self.model and self.input_rate and self.output_rate
+            self.operation in ("text", "test", "playground", "translation") and self.model and self.input_rate and self.output_rate
         ):
             raise ValueError("Set a positive per-call ceiling or both token prices and an exact model.")
         return self
@@ -231,7 +235,7 @@ def attempt(provider: str, operation: str, *, project: str = "", model: str = ""
     if job and project and job.project != project:
         raise Denied("Project changed before dispatch.")
     scope = project or (job.project if job else STUDIO)
-    if operation not in ("test", "playground") and scope == STUDIO and not (operation == "vision" and project == STUDIO):
+    if operation not in ("test", "playground") and scope == STUDIO and not (operation in ("vision", "translation") and project == STUDIO and not manuscript):
         raise Denied("Project scope required.")
     d: dict = {"provider": provider, "operation": operation, "model": model, "task": task or caps.active_task.get() or operation,
              "agent": agent or (job.agent if job else ""), "run": job.run if job else "",
