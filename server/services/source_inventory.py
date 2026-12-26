@@ -143,6 +143,10 @@ def remove(s: Session, rows: list[SourceReceipt]) -> None:
     for digest in assets:
         s.exec(select(SourceAsset.digest).where(SourceAsset.digest == digest).with_for_update()).first()
     for row in rows:
+        if row.details.get("destination") == "reading":
+            from .reference_scope import forget
+
+            forget(s, row)
         s.delete(row)
     s.flush()
     for digest in assets:

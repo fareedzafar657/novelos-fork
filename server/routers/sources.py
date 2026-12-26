@@ -9,8 +9,8 @@ from ..db import get_session
 from ..importer.comics import Refused
 from ..importer.parse import MAX_BYTES
 from ..models import Project, SourceAsset, SourcePreview, SourceReceipt, Universe
+from ..services import reference_scope, source_previews
 from ..services import source_inventory as store
-from ..services import source_previews
 from .universes import private
 
 router = APIRouter(prefix="/sources/{kind}/{owner}", tags=["sources"], dependencies=[Depends(private)])
@@ -32,6 +32,17 @@ def listing(scope: str = Depends(scoped), s: Session = Depends(get_session)):
     ready = set(s.exec(select(SourcePreview.receipt_id).join(
         SourceReceipt, col(SourceReceipt.id) == col(SourcePreview.receipt_id)).where(SourceReceipt.scope == scope)))
     return [{**receipt(r), "ready": r.id in ready} for r in store.inventory(s, scope)]
+
+
+@router.get("/reading")
+def reading_works(scope: str = Depends(scoped), s: Session = Depends(get_session)):
+    return reference_scope.works(s, scope)
+
+
+@router.post("/reading/{key}")
+def reading_shelf(key: str, body: reference_scope.Request,
+                  scope: str = Depends(scoped), s: Session = Depends(get_session)):
+    return reference_scope.handle(s, scope, key, body)
 
 
 @router.post("/preview")

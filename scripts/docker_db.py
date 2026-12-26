@@ -16,6 +16,7 @@ PORTS = {"dev": 55433, "test": 55434}
 SUITE = [
     "tests/api/test_hybrid_search.py",
     "tests/api/test_finding_scope.py",
+    "tests/api/test_reference_boundaries.py",
     "tests/api/test_workspace_upgrade.py",
     "tests/api/test_migration_roundtrip.py",
     "tests/api/test_migrations.py",

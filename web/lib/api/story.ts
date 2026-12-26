@@ -5,7 +5,7 @@ type Support = {
   end?: number; research?: string; fact?: string; claim?: string;
 };
 export type Assertion = {
-  id: string; origin: string; category: string; conclusion: string; perspective: string; time: number;
+  id: string; origin: string; source: string; category: string; conclusion: string; perspective: string; time: number;
   branch: string; content: string; decision: string; confidence: number; explanation: string; state: string;
   supported: boolean; matches: number[]; fallback?: string; checks: boolean[]; refs: Support[]; depends: string[];
   history: { action: string; reason: string; at: string; content: string; conclusion: string }[];

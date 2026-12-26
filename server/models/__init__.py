@@ -16,7 +16,7 @@ from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
 from .indexes import IndexGeneration, IndexVector
 from .localization import LanguageProfile, Translation
 from .retention import RetentionRecord
-from .sources import SourceAsset, SourcePreview, SourceReceipt, VisualReview
+from .sources import ReadingShelf, SourceAsset, SourcePreview, SourceReceipt, VisualReview
 from .story_state import FindingReview, StoryPolicy, StoryRecord
 from .studio import (
     BookMetadata,
@@ -58,6 +58,7 @@ __all__ = [
     "PlotThread",
     "Project",
     "ProjectAccess",
+    "ReadingShelf",
     "Release",
     "ResearchSource",
     "ResearchTask",

@@ -6,7 +6,7 @@ Open **Source inbox** in the workspace. Pick a use and a destination before sele
 | --- | --- | --- |
 | Library candidate | Universe | Pending review. No release, facts or book links change. |
 | Book research | Book | Includes fan compilations. No automatic knowledge or style updates. |
-| Private reading | Book | The only destination for fanfiction. No extraction, quotes, embedding or style grants. |
+| [Private reading](PRIVATE-REFERENCES.md) | Book | The only destination for fanfiction. No extraction, quotes, embedding or style grants. |
 | Voice sample | Book | Identify the author and selected spans of original work. Style use needs separate permission. |
 
 Register an individual item or use **Register multiple files** for a group with a common edition and revision. Enter an edition, revision and locator, including page order where relevant. Use an explicit unknown value when necessary. For a new revision, choose the earlier receipt in the same destination. Each revision has its own permissions and remains registered until removed. An earlier receipt ID can remain in history after its removal.

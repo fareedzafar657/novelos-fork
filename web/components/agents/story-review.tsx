@@ -121,6 +121,7 @@ function RecordReview({ data, item, send }: Props & { item: Assertion }) {
     <p>{item.category} / {item.conclusion} · {item.origin} · {item.confidence ? item.confidence + "% confidence" : "Confidence unassessed"}</p>
     <p>{item.branch} / {item.perspective} · from {item.time} · {item.checks.filter(Boolean).length} of {item.refs.length} references current</p>
     <p>{item.explanation}</p>
+    {item.origin === "private-reference" && <p className="break-all text-xs">Private receipt and note · {item.source}</p>}
     {item.depends.length > 0 && <p>Required memories · {item.depends.join(", ")}</p>}
     {item.fallback && <p>{item.fallback}</p>}
     {item.matches.map(i => <p key={i}>Possible match · {data.sources[i].label}</p>)}
@@ -176,7 +177,7 @@ export function StoryReview({ pid }: { pid: string }) {
   const client = useQueryClient();
   const key = ["p", pid, "story"];
   const query = useQuery({ queryKey: key, queryFn: () => story.get(pid), enabled: open, gcTime: 0,
-    refetchOnWindowFocus: false });
+    refetchOnWindowFocus: true });
   const data = query.data;
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) => story.save(pid, { ...body, confirmation: data?.confirmation }),

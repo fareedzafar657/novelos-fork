@@ -174,8 +174,13 @@ function RecordCard({ row, root, refresh }: { row: Receipt; root: string; refres
       <Button variant="secondary" disabled={check.isPending} onClick={() => check.mutate()}>{path ? "Verify and relink" : "Check location"}</Button>
       {check.data && <p role="status">{check.data.status}</p>}
     </>}
+    {row.destination === "reading" && row.family === "fanfiction" && <p>
+      <Link className="underline" href={"/p/" + row.scope.slice(5) + "/research"}>Open private references in Research</Link>
+    </p>}
     <Button variant="ghost" disabled={remove.isPending} onClick={() => {
-      if (confirm("Remove this receipt? The last grant also removes the managed copy. External files stay intact.")) remove.mutate();
+      if (confirm(row.destination === "reading"
+        ? "Remove this receipt, private notes and linked proposals? The last grant also removes the managed copy."
+        : "Remove this receipt? The last grant also removes the managed copy. External files stay intact.")) remove.mutate();
     }}>Remove receipt</Button>
     {(remove.error || check.error) && <p role="alert">{(remove.error || check.error)?.message}</p>}
   </article>;

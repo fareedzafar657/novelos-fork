@@ -32,3 +32,14 @@ class SourcePreview(SQLModel, table=True):
     receipt_id: str = Field(primary_key=True, foreign_key="sourcereceipt.id", ondelete="CASCADE")
     result: dict = json_field()
     created_at: datetime = created_field()
+
+
+class ReadingShelf(SQLModel, table=True):
+    """Private author annotations for exactly one book-owned reading receipt."""
+
+    receipt_id: str = Field(primary_key=True, foreign_key="sourcereceipt.id", ondelete="CASCADE")
+    revision: int
+    cutoff: int
+    analysis: bool
+    transfer: bool
+    notes: list = json_field([])

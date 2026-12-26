@@ -68,6 +68,8 @@ def board(pid: str, s: Session = Depends(get_session)):
                 ).where(Chapter.project_id == pid).order_by(col(Chapter.number)))]
     for item in states.values():
         item["matches"] = []
+        if item["origin"] == "private-reference":
+            continue
         if item["decision"] != "rejected" and item["conclusion"] in story.BLOCKED:
             terms = {w for w in rr.norm(item["content"]).strip("?.!").split() if len(w) >= 4}
             item["matches"] = [n for n, opt in enumerate(options)

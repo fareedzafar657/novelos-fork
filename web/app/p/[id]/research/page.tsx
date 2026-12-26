@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { EvidenceDrawer } from "@/components/research/evidence-drawer";
+import { ReferenceShelf } from "@/components/research/reference-shelf";
 import { ResearchComposer } from "@/components/research/composer";
 import { TaskDetail } from "@/components/research/task-detail";
 import { TaskList } from "@/components/research/task-list";
@@ -33,6 +34,7 @@ export default function ResearchPage({ params }: { params: Promise<{ id: string 
         )}
       />
       <EvidenceDrawer key={id} id={id} />
+      <ReferenceShelf key={"references-" + id} pid={id} />
       <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
         <aside>
           <ResearchComposer projectId={id} onStarted={(t) => setPicked(t.id)} />
