@@ -15,7 +15,7 @@ const item: Suggestion = {
 function renderPanel(props: Partial<Parameters<typeof SuggestionsPanel>[0]> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const all = {
-    id: "p1", n: 1, items: [item], activeId: null, onActive: vi.fn(), beforeAction: vi.fn(async () => {}),
+    id: "p1", n: 1, items: [item], activeId: null, onActive: vi.fn(), beforeAction: vi.fn(async () => ({ chapter_id: "c", expected_revision: 0, operation_id: "accept" })),
     onApplied: vi.fn(), quiet: false, typedAt: 0, requestTick: 0, ...props,
   };
   const ui = (p: typeof all) => (

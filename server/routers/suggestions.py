@@ -14,6 +14,7 @@ from ..models import Chapter, ChapterVersion, Project
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
 from ..services import book as svc
+from ..services.revisions import WriteGuard, guard
 from .book import ChapterOut, _agent_names, _row
 
 router = APIRouter(tags=["suggestions"])
@@ -66,7 +67,7 @@ def _open(session: Session, project_id: str, n: int) -> list[Suggestion]:
 
 
 def _apply(c: Chapter, x: Suggestion) -> bool:
-    if x.quote not in c.text:
+    if not x.quote or x.quote not in c.text or c.text.find(x.quote) != c.text.rfind(x.quote):
         return False
     c.text = c.text.replace(x.quote, x.replacement, 1)
     x.status = "accepted"
@@ -111,8 +112,13 @@ def request_suggestions(project_id: str, n: int, body: SuggestIn | None = None,
 
 
 @router.post(P + "/accept-all", response_model=ChapterOut)
-def accept_all(project_id: str, n: int, session: Session = Depends(get_session)):
+def accept_all(project_id: str, n: int, body: WriteGuard | None = None,
+               session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    if not guard(session, c, body, "accept-all"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.doc:
+        svc.snapshot(session, c, note="Before suggestions")
     accepted = 0
     for x in _open(session, project_id, n):
         if _apply(c, x):
@@ -124,8 +130,13 @@ def accept_all(project_id: str, n: int, session: Session = Depends(get_session))
 
 
 @router.post(P + "/{sid}/accept", response_model=ChapterOut)
-def accept(project_id: str, n: int, sid: str, session: Session = Depends(get_session)):
+def accept(project_id: str, n: int, sid: str, body: WriteGuard | None = None,
+               session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    if not guard(session, c, body, f"accept:{sid}"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.doc:
+        svc.snapshot(session, c, note="Before suggestions")
     x = _suggestion(session, project_id, n, sid)
     if x.status != "open":
         raise HTTPException(409, f"Suggestion already {x.status}")

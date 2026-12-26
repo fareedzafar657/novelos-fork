@@ -8,6 +8,7 @@ from sqlmodel import Session
 
 from .. import events
 from ..db import get_session
+from ..models.base import now
 from ..services import find_replace as fr
 from .projects import get_project
 
@@ -107,7 +108,7 @@ def replace(project_id: str, body: ReplaceIn, session: Session = Depends(get_ses
     if sum(len(c.starts) for c in body.chapters) > fr.MAX_MATCHES:
         raise HTTPException(422, f"Replace at most {fr.MAX_MATCHES} matches at a time.")
     picks = {c.id: (c.digest, set(c.starts)) for c in body.chapters}
-    project.updated_at = fr.now()
+    project.updated_at = now()
     session.add(project)
     try:
         out = fr.replace(session, project_id, body.options(), picks)

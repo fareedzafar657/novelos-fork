@@ -170,7 +170,15 @@ async def _mcp_round_trip(project_id):
         cont = await session.call_tool("run_continuity", {"project_id": project_id})
         assert "count" in json.loads(cont.content[0].text)
         ch = await session.call_tool("get_chapter", {"project_id": project_id, "number": 1})
-        assert "glass at dawn" in json.loads(ch.content[0].text)["text"]
+        base = json.loads(ch.content[0].text)
+        assert "glass at dawn" in base["text"]
+        change = {"project_id": project_id, "number": 1, "text": "After dusk.",
+                  "chapter_id": base["chapter_id"], "expected_revision": base["revision"], "operation_id": "mcp-1"}
+        for _ in range(2):
+            saved = await session.call_tool("write_chapter", change)
+            assert json.loads(saved.content[0].text)["revision"] == base["revision"] + 1
+        stale = await session.call_tool("write_chapter", {**change, "operation_id": "mcp-2", "text": "Old."})
+        assert stale.isError
 
 
 def test_mcp_round_trip(client, project):
@@ -181,6 +189,8 @@ def test_mcp_round_trip(client, project):
     from server import db
     from server.models import ChapterVersion, Memory
     with Session(db.engine()) as s:
-        v = s.exec(select(ChapterVersion)).one()
-        assert v.kind == "draft" and v.produced_by == "mcp"
+        versions = s.exec(select(ChapterVersion)).all()
+        assert sorted(v.kind for v in versions) == ["draft", "draft", "snapshot"]
+        assert all(v.produced_by == "mcp" for v in versions if v.kind == "draft")
+        assert next(v for v in versions if v.kind == "snapshot").text == "The orchard was glass at dawn."
         assert s.exec(select(Memory)).one().source == "mcp"

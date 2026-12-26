@@ -226,3 +226,31 @@ def test_retry_refuses_a_run_it_cannot_rebuild(client, project):
     run = client.get(f"/api/projects/{pid}/runs").json()[0]
     assert run["retryable"] is False
     assert client.post(f"/api/projects/{pid}/runs/{run['id']}/retry").status_code == 409
+
+
+def test_single_pass_resume_reuses_prose_but_respects_newer_formatting(client, project, monkeypatch):
+    pid = project["id"]
+    scribe = scribe_with_chapter(pid)
+    url = f"/api/projects/{pid}/chapters/1"
+    before = client.patch(url, json={"beats": [], "text": "Author copy"}).json()
+    calls = []
+
+    def complete(session, system, user, *, agent=None, max_tokens=None):
+        extraction = "extract canon facts" in system
+        calls.append(extraction)
+        if extraction and len(calls) == 2:
+            raise Crash
+        return ("- Fact" if extraction else "Proposed draft"), llm.Route("fake", "fake-1"), "fake-1"
+
+    monkeypatch.setattr(llm, "complete", complete)
+    with pytest.raises(Crash):
+        runtime.run_task(pid, scribe, "draft", 1)
+    doc = {"type": "doc", "content": []}
+    latest = client.patch(url, json={"chapter_id": before["id"], "expected_revision": before["revision"],
+                                     "operation_id": "author", "doc": doc}).json()
+    assert recovery.recover_interrupted(inline=True)["resumed"] == 1
+    assert calls == [False, True, True]
+    assert client.get(url).json() == latest
+    run = draft_runs(pid)[0]
+    assert run.status == "done" and not run.checkpoint["draft"]["finished"]["applied"]
+    assert [v["text"] for v in client.get(url + "/versions").json()] == ["Proposed draft"]

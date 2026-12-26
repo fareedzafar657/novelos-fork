@@ -238,14 +238,14 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
     mutationFn: async () => {
       if (agent) return agentsApi.update(projectId, agent.id, draft);
       const a = await agentsApi.create(projectId, { ...draft, role });
-      for (const n of newChapters) await agentsApi.assign(projectId, n, a.id);
+      for (const n of newChapters) await agentsApi.assign(projectId, n, a.id, chapters.find(c => c.number === n));
       return a;
     },
     onSuccess: (a) => { refresh(); toast(creating ? `${a.name} joined the cast` : "Saved", "success"); if (creating) onClose(); },
     onError: (e: Error) => toast(e.message, "error"),
   });
   const assign = useMutation({
-    mutationFn: ({ n, on }: { n: number; on: boolean }) => agentsApi.assign(projectId, n, on ? agent!.id : null),
+    mutationFn: ({ n, on }: { n: number; on: boolean }) => agentsApi.assign(projectId, n, on ? agent!.id : null, chapters.find(c => c.number === n)),
     onSuccess: refresh,
     onError: (e: Error) => toast(e.message, "error"),
   });

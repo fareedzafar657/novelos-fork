@@ -2,6 +2,7 @@
 
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type JSONContent } from "@tiptap/react";
+import { BlockIdentity } from "./block-identity";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect } from "react";
 import { type Highlight, SUGGESTION_CLICK, SuggestionHighlights, suggestionCss, suggestionKey } from "./suggestions";
@@ -75,7 +76,7 @@ export default function ProseEditor({
   const hasDoc = initialDoc && (initialDoc as JSONContent).type === "doc";
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [StarterKit.configure({ heading: { levels: [2, 3, 4] } }), Placeholder.configure({ placeholder }), SuggestionHighlights],
+    extensions: [BlockIdentity, StarterKit.configure({ heading: { levels: [2, 3, 4] } }), Placeholder.configure({ placeholder }), SuggestionHighlights],
     content: hasDoc ? (initialDoc as JSONContent) : textToHtml(initialText),
     editorProps: { attributes: { class: "prose-book outline-none min-h-[60vh] pb-[30vh]", spellcheck: "true" } },
     onUpdate: ({ editor: e }) => {

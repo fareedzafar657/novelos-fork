@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { Badge } from "@/components/ui/page";
 import { useToast } from "@/components/ui/toast";
-import type { Chapter } from "@/lib/api/book";
+import type { Chapter, WriteGuard } from "@/lib/api/book";
 import { sk, suggestionsApi, type Suggestion, type SuggestTrigger } from "@/lib/api/suggestions";
 import { friendlyError } from "@/lib/errors";
 import { idleDelayMs } from "@/lib/suggest-timing";
@@ -27,9 +27,11 @@ export const suggestionKey = new PluginKey<HlState>("suggestions");
 
 /** Find a quote inside one textblock (quotes never cross paragraphs). Returns doc positions. */
 export function findQuote(doc: PMNode, quote: string): { from: number; to: number } | null {
+  if (!quote) return null;
+  let ambiguous = false;
   let hit: { from: number; to: number } | null = null;
   doc.descendants((node, pos) => {
-    if (hit) return false;
+    if (ambiguous) return false;
     if (!node.isTextblock) return true;
     let text = "";
     const starts: { at: number; pos: number; len: number }[] = [];
@@ -40,6 +42,7 @@ export function findQuote(doc: PMNode, quote: string): { from: number; to: numbe
     });
     const i = text.indexOf(quote);
     if (i < 0) return false;
+    if (hit || i !== text.lastIndexOf(quote)) { ambiguous = true; return false; }
     const toPos = (c: number) => {
       const seg = [...starts].reverse().find((s) => s.at <= c) ?? starts[0];
       return seg.pos + Math.min(c - seg.at, seg.len);
@@ -47,7 +50,7 @@ export function findQuote(doc: PMNode, quote: string): { from: number; to: numbe
     hit = { from: toPos(i), to: toPos(i + quote.length) };
     return false;
   });
-  return hit;
+  return ambiguous ? null : hit;
 }
 
 function decorate(doc: PMNode, items: Highlight[], active: string | null): DecorationSet {
@@ -128,7 +131,7 @@ export function SuggestionsPanel({
   activeId: string | null;
   onActive: (sid: string | null) => void;
   /** Save pending prose before the server changes the text. */
-  beforeAction: () => Promise<void>;
+  beforeAction: () => Promise<WriteGuard>;
   /** Called with the server's chapter after accepting; reload the editor from it. */
   onApplied: (c: Chapter) => void;
 }) {
@@ -199,7 +202,7 @@ export function SuggestionsPanel({
 
   const done = (c: Chapter) => { onApplied(c); onActive(null); void refresh(); };
   const accept = useMutation({
-    mutationFn: async (sid: string) => { await beforeAction(); return suggestionsApi.accept(id, n, sid); },
+    mutationFn: async (sid: string) => { return suggestionsApi.accept(id, n, sid, await beforeAction()); },
     onSuccess: done,
     onError: (e) => {
       toast(e instanceof ApiError && e.status === 409 ? "That passage has changed since the Editor read it." : friendlyError(e), "error");
@@ -207,7 +210,7 @@ export function SuggestionsPanel({
     },
   });
   const acceptAll = useMutation({
-    mutationFn: async () => { await beforeAction(); return suggestionsApi.acceptAll(id, n); },
+    mutationFn: async () => { return suggestionsApi.acceptAll(id, n, await beforeAction()); },
     onSuccess: done,
     onError: (e) => { toast(String(e), "error"); void refresh(); },
   });

@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
 from .. import events, jobs
@@ -14,6 +15,7 @@ from ..db import get_session
 from ..llm import resolve
 from ..models import Agent, Chapter, Message, Project, Run, Thread
 from ..providers_guard import check_provider
+from ..services.revisions import WriteGuard, guard
 
 router = APIRouter(tags=["agents"])
 
@@ -80,13 +82,13 @@ class RunOut(BaseModel):
     resume_count: int = 0
 
 
-class TaskIn(BaseModel):
+class TaskIn(WriteGuard):
     task: str
     chapter: int | None = None
     instruction: str = ""
 
 
-class AssigneeIn(BaseModel):
+class AssigneeIn(WriteGuard):
     agent_id: str | None = None
 
 
@@ -94,8 +96,14 @@ class AutonomyIn(BaseModel):
     autonomy: Autonomy
 
 
-class PipelineIn(BaseModel):
+class PipelineIn(WriteGuard):
     steps: list[str] | None = None
+
+
+def _run_base(ch: Chapter, body: WriteGuard | None) -> tuple[str, int]:
+    if body and (body.chapter_id not in (None, ch.id) or body.expected_revision not in (None, ch.revision)):
+        raise HTTPException(409, "Chapter changed. Review the saved copy before running the agent.")
+    return ch.id, ch.revision
 
 
 def _project(s: Session, pid: str) -> Project:
@@ -209,7 +217,8 @@ def delete_agent(pid: str, aid: str, s: Session = Depends(get_session)):
         same = s.exec(select(Agent.id).where(Agent.project_id == pid, Agent.role == a.role, Agent.id != aid)).first()
         if not same:
             raise HTTPException(409, f"This is the only {a.role}. Add another {a.role} before deleting it.")
-    for ch in s.exec(select(Chapter).where(Chapter.assigned_agent_id == aid)).all():
+    for ch in s.exec(select(Chapter).where(Chapter.assigned_agent_id == aid, Chapter.project_id == pid)).all():
+        guard(s, ch, None, "unassign")
         ch.assigned_agent_id = None
         s.add(ch)
     s.delete(a)
@@ -232,6 +241,8 @@ def set_assignee(pid: str, n: int, body: AssigneeIn, s: Session = Depends(get_se
     ch = _chapter(s, pid, n)
     if body.agent_id:
         _agent(s, pid, body.agent_id)
+    if not guard(s, ch, body, "assign"):
+        return {"number": n, "assigned_agent_id": ch.assigned_agent_id}
     ch.assigned_agent_id = body.agent_id
     s.add(ch)
     s.commit()
@@ -245,28 +256,27 @@ def start_task(pid: str, aid: str, body: TaskIn, s: Session = Depends(get_sessio
     a = _agent(s, pid, aid)
     if body.task not in runtime.TASKS:
         raise HTTPException(422, f"task must be one of {', '.join(runtime.TASKS)}")
-    if body.chapter is not None:
-        _chapter(s, pid, body.chapter)
-    return run_out(runtime.run_task(pid, a.id, body.task, body.chapter, body.instruction))
+    target = _run_base(_chapter(s, pid, body.chapter), body) if body.chapter is not None else None
+    return run_out(runtime.run_task(pid, a.id, body.task, body.chapter, body.instruction, target_base=target))
 
 
 @router.post("/projects/{pid}/chapters/{n}/tasks/{task}", response_model=RunOut, status_code=202)
 def start_chapter_task(pid: str, n: int, task: str, body: TaskIn | None = None, s: Session = Depends(get_session)):
     """Plan / Draft / Edit / Check buttons: the right agent for the chapter picks it up."""
-    _chapter(s, pid, n)
+    target = _run_base(_chapter(s, pid, n), body)
     if task not in runtime.TASKS:
         raise HTTPException(422, "Unknown task")
     a = runtime.pick_agent(s, pid, task, n)
     if not a:
         raise HTTPException(409, f"No enabled agent can {task}")
-    return run_out(runtime.run_task(pid, a.id, task, n, body.instruction if body else ""))
+    return run_out(runtime.run_task(pid, a.id, task, n, body.instruction if body else "", target_base=target))
 
 
 @router.post("/projects/{pid}/chapters/{n}/pipeline", response_model=RunOut, status_code=202)
 def pipeline(pid: str, n: int, body: PipelineIn | None = None, s: Session = Depends(get_session)):
-    _chapter(s, pid, n)
+    target = _run_base(_chapter(s, pid, n), body)
     try:
-        return run_out(runtime.start_pipeline(s, pid, n, body.steps if body else None))
+        return run_out(runtime.start_pipeline(s, pid, n, body.steps if body else None, target_base=target))
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
 
@@ -275,9 +285,10 @@ def pipeline(pid: str, n: int, body: PipelineIn | None = None, s: Session = Depe
 def room_chapters(pid: str, s: Session = Depends(get_session)):
     """Light chapter list for the room's chapter switcher (read-only view of the manuscript)."""
     _project(s, pid)
-    rows = s.exec(select(Chapter.number, Chapter.title, Chapter.status, Chapter.assigned_agent_id)
-                  .where(col(Chapter.project_id) == pid).order_by(col(Chapter.number))).all()
-    return [{"number": n, "title": t, "status": st, "assigned_agent_id": a} for n, t, st, a in rows]
+    fields = sa_select(col(Chapter.id), col(Chapter.revision), col(Chapter.number), col(Chapter.title),
+                       col(Chapter.status), col(Chapter.assigned_agent_id))
+    rows = s.execute(fields.where(col(Chapter.project_id) == pid).order_by(col(Chapter.number)))
+    return [dict(row) for row in rows.mappings()]
 
 
 @router.get("/projects/{pid}/runs", response_model=list[RunOut])

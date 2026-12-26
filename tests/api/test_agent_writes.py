@@ -146,3 +146,21 @@ def test_the_conditional_write_is_the_guard(client, project):
         ch = s.get(Chapter, chid)
         assert runtime._set_text(s, ch, "Late agent.", expected="Start.") is False
         assert s.get(Chapter, chid).text == "Agent."
+
+
+def test_approval_cannot_replace_a_newer_revision_even_when_text_is_identical(client, project, monkeypatch):
+    pid = project["id"]
+    add_chapter(pid, "Old text.")
+    p = f"/api/projects/{pid}"
+    fake(monkeypatch, lambda agent: REVISED)
+    client.post(p + "/chapters/1/tasks/edit")
+    tid = client.get(p + "/chapters/1/thread").json()["id"]
+    messages = p + f"/threads/{tid}/messages"
+    card = next(m for m in client.get(messages).json() if m["intent"] == "proposal")
+    chapter = client.get(p + "/chapters/1").json()
+    changed = client.patch(p + "/chapters/1", json={"doc": {"type": "doc", "content": []},
+                           "chapter_id": chapter["id"], "expected_revision": chapter["revision"],
+                           "operation_id": "format"}).json()
+    assert client.post(messages + f"/{card['id']}/actions/accept").status_code == 409
+    assert client.get(p + "/chapters/1").json() == changed
+    assert next(m for m in client.get(messages).json() if m["id"] == card["id"])["actions"]

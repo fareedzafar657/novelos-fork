@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { EmptyState, Page, PageHeader, Skeleton } from "@/components/ui/page";
 import { useToast } from "@/components/ui/toast";
-import { bk, bookApi, type Version } from "@/lib/api/book";
+import { bk, bookApi, guardFor, type Version } from "@/lib/api/book";
 import { useRouteParams } from "@/lib/route-params";
 
 const when = (iso: string) => new Date(iso.endsWith("Z") || iso.includes("+") ? iso : `${iso}Z`)
@@ -40,17 +40,17 @@ export default function VersionsPage({ params }: { params: Promise<{ id: string 
     void qc.invalidateQueries({ queryKey: ["p", id, "chapter"] });
   };
   const restore = useMutation({
-    mutationFn: (v: Version) => bookApi.restore(id, v.id),
+    mutationFn: (v: Version) => bookApi.restore(id, v.id, guardFor(chapter.data)),
     onSuccess: () => { refresh(); toast("Restored. The previous text was kept as a version.", "success"); },
     onError: (e) => toast(String(e), "error"),
   });
   const choose = useMutation({
-    mutationFn: (v: Version) => bookApi.useAlternate(id, v.id),
+    mutationFn: (v: Version) => bookApi.useAlternate(id, v.id, guardFor(chapter.data)),
     onSuccess: () => { refresh(); setSelectedId(null); toast("Alternate is now the current text. The text it replaced was kept as a version.", "success"); },
     onError: (e) => toast(String(e), "error"),
   });
   const snap = useMutation({
-    mutationFn: () => bookApi.snapshot(id, n!, "Manual snapshot"),
+    mutationFn: () => bookApi.snapshot(id, n!, "Manual snapshot", guardFor(chapter.data)),
     onSuccess: () => { refresh(); toast("Snapshot saved", "success"); },
   });
 

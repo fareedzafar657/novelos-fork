@@ -1,3 +1,4 @@
+import { guardFor, type WriteGuard } from "@/lib/api/book";
 import { api } from "@/lib/api";
 
 export type Autonomy = "ask" | "autopilot";
@@ -76,7 +77,7 @@ export interface Memory {
 export type MemoryKind = "fact" | "decision" | "preference" | "episode" | "summary" | "style" | "research" | "reflection";
 export const MEMORY_KINDS: MemoryKind[] = ["fact", "decision", "preference", "style", "summary", "research", "episode", "reflection"];
 
-export interface RoomChapter { number: number; title: string; status: string; assigned_agent_id: string | null }
+export interface RoomChapter { id?: string; revision?: number; number: number; title: string; status: string; assigned_agent_id: string | null }
 
 export interface Stage {
   task: Task; agent_id: string | null; agent_name: string; role: string;
@@ -114,12 +115,12 @@ export const agentsApi = {
   update: (id: string, aid: string, body: Partial<Agent>) => api.patch<Agent>(`${P(id)}/agents/${aid}`, body),
   remove: (id: string, aid: string) => api.del(`${P(id)}/agents/${aid}`),
   setAutonomy: (id: string, autonomy: Autonomy) => api.put<Agent[]>(`${P(id)}/agents-autonomy`, { autonomy }),
-  assign: (id: string, n: number, agent_id: string | null) =>
-    api.put<{ number: number; assigned_agent_id: string | null }>(`${P(id)}/chapters/${n}/assignee`, { agent_id }),
+  assign: (id: string, n: number, agent_id: string | null, chapter?: RoomChapter) =>
+    api.put<{ number: number; assigned_agent_id: string | null }>(`${P(id)}/chapters/${n}/assignee`, { agent_id, ...guardFor(chapter) }),
   run: (id: string, aid: string, task: Task, chapter?: number, instruction = "") =>
     api.post<Run>(`${P(id)}/agents/${aid}/run`, { task, chapter, instruction }),
-  chapterTask: (id: string, n: number, task: Task) => api.post<Run>(`${P(id)}/chapters/${n}/tasks/${task}`),
-  pipeline: (id: string, n: number) => api.post<Run>(`${P(id)}/chapters/${n}/pipeline`),
+  chapterTask: (id: string, n: number, task: Task, guard?: WriteGuard) => api.post<Run>(`${P(id)}/chapters/${n}/tasks/${task}`, { task, ...guard }),
+  pipeline: (id: string, n: number, guard?: WriteGuard) => api.post<Run>(`${P(id)}/chapters/${n}/pipeline`, guard),
   status: (id: string, n: number) => api.get<ChapterAgentStatus>(`${P(id)}/chapters/${n}/agent-status`),
   runs: (id: string, chapter?: number) =>
     api.get<Run[]>(`${P(id)}/runs${chapter != null ? `?chapter=${chapter}` : ""}`),

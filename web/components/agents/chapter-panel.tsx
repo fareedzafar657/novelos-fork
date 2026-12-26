@@ -1,5 +1,7 @@
 "use client";
 
+import type { WriteGuard } from "@/lib/api/book";
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import { AlertTriangle, CheckCircle2, Circle, Loader2, Play, Square, XCircle } from "lucide-react";
@@ -22,7 +24,9 @@ function StageIcon({ status }: { status: Stage["status"] }) {
 }
 
 // Owner: agents area. Mounted by the chapter writing screen (/p/[id]/write/[n]).
-export default function ChapterAgentPanel({ projectId, chapter }: { projectId: string; chapter: number }) {
+export default function ChapterAgentPanel({ projectId, chapter, beforeRun }: {
+  projectId: string; chapter: number; beforeRun?: () => Promise<WriteGuard>;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const status = useQuery({
@@ -38,12 +42,12 @@ export default function ChapterAgentPanel({ projectId, chapter }: { projectId: s
     void qc.invalidateQueries({ queryKey: ["p", projectId, "message"] });
   };
   const task = useMutation({
-    mutationFn: (t: Task) => agentsApi.chapterTask(projectId, chapter, t),
+    mutationFn: async (t: Task) => agentsApi.chapterTask(projectId, chapter, t, await beforeRun?.()),
     onSuccess: refresh,
     onError: (e: Error) => toast(e.message, "error"),
   });
   const pipeline = useMutation({
-    mutationFn: () => agentsApi.pipeline(projectId, chapter),
+    mutationFn: async () => agentsApi.pipeline(projectId, chapter, await beforeRun?.()),
     onSuccess: () => { refresh(); toast("Pipeline started"); },
     onError: (e: Error) => toast(e.message, "error"),
   });

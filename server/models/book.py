@@ -45,6 +45,9 @@ class Chapter(SQLModel, table=True):
     word_count: int = 0
     target_words: int = 3000
     assigned_agent_id: str | None = Field(default=None, foreign_key="agent.id", nullable=True)
+    revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    last_write: str | None = None
+    recovery_at: datetime | None = None
     updated_at: datetime = Field(default_factory=now)
 
 
@@ -55,6 +58,7 @@ class ChapterVersion(SQLModel, table=True):
 
     id: str = id_field()
     chapter_id: str = fk("chapter")
+    doc: dict = json_field()
     # outline | draft | revision | edit | snapshot | final
     kind: str = "snapshot"
     text: str = ""

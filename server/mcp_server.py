@@ -26,7 +26,9 @@ from . import auth
 from .db import engine, init_db
 from .models import Chapter, ChapterVersion, CodexEntry, Memory, PlotThread, Project
 from .models.base import now
+from .services.book import snapshot
 from .services.continuity import continuity_findings
+from .services.revisions import WriteGuard, guard, receipt
 
 INSTRUCTIONS = """\
 Novel OS holds the canon for the author's books: story bible, chapters, Codex (characters,
@@ -143,18 +145,33 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
             c = s.exec(select(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)).first()
             if not c:
                 raise ValueError(f"Chapter {number} doesn't exist yet.")
-            return {"number": c.number, "title": c.title, "status": c.status, "pov": c.pov,
+            return {"chapter_id": c.id, "revision": c.revision, "number": c.number, "title": c.title,
+                    "status": c.status, "pov": c.pov,
                     "synopsis": c.synopsis, "beats": c.beats, "text": c.text, "word_count": c.word_count}
 
     @mcp.tool()
     def write_chapter(project_id: str, number: int, text: str, title: str | None = None,
-                      note: str = "") -> dict[str, Any]:
-        """Save a chapter's prose (Markdown). Creates the chapter if needed and keeps a draft version."""
+                      note: str = "", chapter_id: str | None = None, expected_revision: int | None = None,
+                      operation_id: str | None = None) -> dict[str, Any]:
+        """Create a chapter or update Markdown using chapter_id and revision from get_chapter.
+        Use the same operation_id when retrying an update.
+        """
         with Session(engine()) as s:
             p = _project(s, project_id)
             c = s.exec(select(Chapter).where(Chapter.project_id == p.id, Chapter.number == number)).first()
             if not c:
+                if chapter_id is not None or expected_revision is not None:
+                    raise ValueError("Chapter moved or deleted.")
                 c = Chapter(project_id=p.id, number=number, title=title or f"Chapter {number}")
+            else:
+                if not chapter_id or expected_revision is None:
+                    raise ValueError("Read get_chapter first and supply chapter_id and expected_revision.")
+                request = WriteGuard(chapter_id=chapter_id, expected_revision=expected_revision, operation_id=operation_id)
+                action = receipt("mcp", "write", {"title": title, "text": text, "note": note})
+                if not guard(s, c, request, action):
+                    return {"ok": True, "chapter_id": c.id, "revision": c.revision, "number": c.number,
+                            "title": c.title, "word_count": c.word_count}
+                snapshot(s, c, note="Before MCP write")
             if title:
                 c.title = title
             c.text = text
@@ -168,8 +185,11 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
             s.flush()
             s.add(ChapterVersion(chapter_id=c.id, kind="draft", text=text, word_count=c.word_count,
                                  produced_by="mcp", note=note))
+            c.doc = {}
+            result = {"ok": True, "chapter_id": c.id, "revision": c.revision, "number": c.number,
+                      "title": c.title, "word_count": c.word_count}
             s.commit()
-            return {"ok": True, "number": c.number, "title": c.title, "word_count": c.word_count}
+            return result
 
     @mcp.tool()
     def search_codex(project_id: str, query: str = "", kind: str | None = None) -> list[dict[str, Any]]:

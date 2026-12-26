@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -26,8 +27,10 @@ from ..models import (
     Project,
 )
 from ..models.base import now
+from ..models.suggest_extra import Suggestion
 from ..services import book as svc
 from ..services.continuity import continuity_findings
+from ..services.revisions import WriteGuard, guard, receipt
 from .projects import ProjectOut, get_project
 from .projects import _out as project_out
 
@@ -46,6 +49,7 @@ def _touch(session: Session, project_id: str) -> None:
 
 class ChapterRow(BaseModel):
     id: str
+    revision: int
     number: int
     title: str
     act: int
@@ -76,7 +80,8 @@ class ChapterIn(BaseModel):
     text: str = ""
 
 
-class ChapterPatch(BaseModel):
+class ChapterPatch(WriteGuard):
+    preserve_previous: bool = False
     title: str | None = None
     act: int | None = None
     pov: str | None = None
@@ -94,7 +99,7 @@ class ReorderIn(BaseModel):
 
 
 def _row(c: Chapter, agent_names: dict[str, str], full: bool = False):
-    base: dict[str, Any] = {"id": c.id, "number": c.number, "title": c.title, "act": c.act, "pov": c.pov,
+    base: dict[str, Any] = {"id": c.id, "revision": c.revision, "number": c.number, "title": c.title, "act": c.act, "pov": c.pov,
                             "status": c.status, "synopsis": c.synopsis, "beats": c.beats or [],
                             "word_count": c.word_count, "target_words": c.target_words,
                             "assigned_agent_id": c.assigned_agent_id,
@@ -118,9 +123,19 @@ def _chapters(session: Session, project_id: str) -> list[Chapter]:
     return list(session.exec(select(Chapter).where(col(Chapter.project_id) == project_id).order_by(col(Chapter.number))).all())
 
 
+def _discard_suggestions(session: Session, c: Chapter) -> None:
+    # These anchors are number-based. Never attach them to a different chapter.
+    session.exec(sa_delete(Suggestion).where(col(Suggestion.project_id) == c.project_id,
+                                             col(Suggestion.chapter) == c.number,
+                                             col(Suggestion.status) == "open"))
+
+
 def _renumber(session: Session, ordered: list[Chapter]) -> None:
     """Two passes so the (project_id, number) unique constraint never collides."""
     for i, c in enumerate(ordered):
+        if c.number != i + 1:
+            guard(session, c, None, "move")
+            _discard_suggestions(session, c)
         c.number = -(i + 1)
         session.add(c)
     session.flush()
@@ -166,7 +181,15 @@ def read_chapter(project_id: str, n: int, session: Session = Depends(get_session
 @router.patch(P + "/chapters/{n}", response_model=ChapterOut)
 def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
-    data = body.model_dump(exclude_unset=True)
+    if not guard(session, c, body, "patch"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    data = body.model_dump(exclude_unset=True, exclude={*WriteGuard.model_fields, "preserve_previous"})
+    if any(v is None for k, v in data.items() if k != "assigned_agent_id"):
+        raise HTTPException(422, "Chapter fields cannot be null.")
+    if body.preserve_previous:
+        svc.snapshot(session, c, note="Before resolving conflict")
+    if "text" in data and data["text"] != c.text:
+        data.setdefault("doc", {})
     previous = c.text
     was_final = c.status == "final"
     for k, v in data.items():
@@ -179,20 +202,31 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
             c.status = "drafting"
     c.updated_at = now()
     session.add(c)
-    if "text" in data and c.text != previous:
-        svc.maybe_auto_snapshot(session, c, previous)
+    if "text" in data or "doc" in data:
+        stamp = now().replace(tzinfo=None)
+        auto = svc.maybe_auto_snapshot(session, c, previous) if c.text != previous else None
+        if auto or c.recovery_at is None:
+            c.recovery_at = stamp
+        elif stamp - c.recovery_at >= timedelta(minutes=5):
+            svc.snapshot(session, c, note="Timed recovery")
+            c.recovery_at = stamp
     _touch(session, project_id)
-    session.commit()
+    session.flush()
     session.refresh(c)
-    events.publish(project_id, "chapter.updated", {"number": c.number, "id": c.id})
-    if c.status == "final" and not was_final:  # committed: the cast reflects on it in the background
-        reflect.schedule(project_id, c.number)
-    return _row(c, _agent_names(session, project_id), full=True)
+    result = _row(c, _agent_names(session, project_id), full=True)
+    became_final = c.status == "final" and not was_final
+    session.commit()
+    events.publish(project_id, "chapter.updated", {"number": n, "id": result.id})
+    if became_final:
+        reflect.schedule(project_id, n)
+    return result
 
 
 @router.delete(P + "/chapters/{n}", status_code=204)
-def delete_chapter(project_id: str, n: int, session: Session = Depends(get_session)):
+def delete_chapter(project_id: str, n: int, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    guard(session, c, body, "delete")
+    _discard_suggestions(session, c)
     session.exec(sa_delete(ChapterVersion).where(col(ChapterVersion.chapter_id) == c.id))
     session.delete(c)
     session.flush()
@@ -231,7 +265,7 @@ class VersionOut(BaseModel):
     draft_id: str | None = None
 
 
-class SnapshotIn(BaseModel):
+class SnapshotIn(WriteGuard):
     note: str = ""
     kind: str = "snapshot"
 
@@ -260,7 +294,13 @@ def list_versions(project_id: str, n: int, session: Session = Depends(get_sessio
 @router.post(P + "/chapters/{n}/versions", response_model=VersionOut, status_code=201)
 def create_version(project_id: str, n: int, body: SnapshotIn, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    guard(session, c, body, "snapshot", snapshot=True)
+    key = receipt(body.operation_id, c.id, body.model_dump())[:32] if body.operation_id else None
+    if key and (existing := session.get(ChapterVersion, key)):
+        return _vout(existing)
     v = svc.snapshot(session, c, kind=body.kind or "snapshot", note=body.note)
+    if key:
+        v.id = key
     session.commit()
     session.refresh(v)
     events.publish(project_id, "chapter.updated", {"number": c.number, "version": v.id})
@@ -268,16 +308,18 @@ def create_version(project_id: str, n: int, body: SnapshotIn, session: Session =
 
 
 @router.post(P + "/versions/{version_id}/restore", response_model=ChapterOut)
-def restore_version(project_id: str, version_id: str, session: Session = Depends(get_session)):
+def restore_version(project_id: str, version_id: str, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     v = session.get(ChapterVersion, version_id)
     c = session.get(Chapter, v.chapter_id) if v else None
     if not v or not c or c.project_id != project_id:
         raise HTTPException(404, "Version not found")
-    if c.text != v.text:
+    if not guard(session, c, body, f"restore:{version_id}"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before restore")
     c.text = v.text
     c.word_count = svc.word_count(v.text)
-    c.doc = {}  # the editor rebuilds its document from the restored text
+    c.doc = v.doc or {}
     c.updated_at = now()
     session.add(c)
     _touch(session, project_id)
@@ -288,7 +330,7 @@ def restore_version(project_id: str, version_id: str, session: Session = Depends
 
 
 @router.post(P + "/versions/{version_id}/use", response_model=ChapterOut)
-def use_alternate(project_id: str, version_id: str, session: Session = Depends(get_session)):
+def use_alternate(project_id: str, version_id: str, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     """Make a best-of-N alternate the current text. Recorded as a new draft version, not a restore."""
     v = session.get(ChapterVersion, version_id)
     c = session.get(Chapter, v.chapter_id) if v else None
@@ -296,13 +338,15 @@ def use_alternate(project_id: str, version_id: str, session: Session = Depends(g
         raise HTTPException(404, "Version not found")
     if v.kind != "candidate":
         raise HTTPException(400, "Only alternates can be chosen")
-    if c.text != v.text:
+    if not guard(session, c, body, f"alternate:{version_id}"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before choosing an alternate")
-    session.add(ChapterVersion(chapter_id=c.id, kind="draft", text=v.text, word_count=svc.word_count(v.text),
+    session.add(ChapterVersion(chapter_id=c.id, kind="draft", text=v.text, doc=v.doc, word_count=svc.word_count(v.text),
                                produced_by="author", note="chosen from alternates"))
     c.text = v.text
     c.word_count = svc.word_count(v.text)
-    c.doc = {}  # the editor rebuilds its document from the new text
+    c.doc = v.doc or {}
     c.updated_at = now()
     session.add(c)
     _touch(session, project_id)
