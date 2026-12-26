@@ -14,6 +14,8 @@ from sqlmodel import Session, col, func, select
 from .. import events
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Project, Universe, UniverseMembership, UniverseRelease
+from ..models.universe_schema import Structure, UniverseSnapshot
+from ..services.schema_changes import compile_structure
 from .projects import get_project
 
 
@@ -41,10 +43,13 @@ class Template(Input):
     format_version: Literal[1]
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
+    structure: Structure | None = None
     aliases: list[Alias] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode="after")
     def unambiguous(self):
+        if self.structure:
+            compile_structure(self.structure)
         if len({_key(row.alias) for row in self.aliases}) != len(self.aliases):
             raise ValueError("Use each alias only once in this configuration.")
         return self
@@ -91,7 +96,7 @@ def read_release(key: str, s: Session = Depends(get_session)) -> UniverseRelease
     return _release(s, key)
 
 
-@router.post("/universes/validate")
+@router.post("/universes/validate", response_model_exclude_none=True)
 def validate_template(config: Template) -> Template:
     """Normalize imported configuration for editing without persisting it."""
     return config
@@ -102,7 +107,7 @@ def create(config: Template, s: Session = Depends(get_session)) -> UniverseRelea
     library = Universe()
     s.add(library)
     s.flush()
-    row = UniverseRelease(universe_id=library.id, number=1, config=config.model_dump())
+    row = UniverseRelease(universe_id=library.id, number=1, config=config.model_dump(exclude_none=True))
     s.add(row)
     _commit(s)
     s.refresh(row)
@@ -117,8 +122,27 @@ def revise(uid: str, body: Revision, s: Session = Depends(get_session)) -> Unive
         raise HTTPException(404, "Universe not found.")
     if current.id != body.base_release_id:
         raise HTTPException(409, "A newer release exists. Review it before saving.")
-    row = UniverseRelease(universe_id=uid, number=current.number + 1, config=body.config.model_dump())
+    config = body.config.model_dump(exclude_none=True)
+    if config.get("structure") != current.config.get("structure"):
+        raise HTTPException(409, "Preview structure changes in the structure editor.")
+    return publish(s, current, config, snapshot(s, current.id))
+
+
+def snapshot(s: Session, key: str) -> list:
+    saved = s.get(UniverseSnapshot, key)
+    return saved.records if saved else []
+
+
+def publish(s: Session, current: UniverseRelease, config: dict, records: list) -> UniverseRelease:
+    row = UniverseRelease(universe_id=current.universe_id, number=current.number + 1, config=config)
     s.add(row)
+    if records:
+        try:
+            s.flush()
+        except IntegrityError as exc:
+            s.rollback()
+            raise HTTPException(409, "A newer release exists. Review it before saving.") from exc
+        s.add(UniverseSnapshot(release_id=row.id, records=records))
     _commit(s)
     s.refresh(row)
     return row

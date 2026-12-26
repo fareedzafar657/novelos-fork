@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/toast";
 import { projectsApi, qk, type Project } from "@/lib/api";
 import { universes, type Detail, type Template } from "@/lib/api/universes";
 import naruto from "./naruto.json";
+import { SchemaEditor } from "./schema-editor";
 
 const blank: Template = { format_version: 1, name: "", description: "", aliases: [] };
 const field = "mt-1 block w-full rounded-lg border border-rule bg-paper px-3 py-2 text-sm text-ink";
@@ -96,6 +97,13 @@ export function UniverseManager() {
                 href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(current.config, null, 2))}>Export template</a>
             </div>
           </section>
+          <SchemaEditor key={"structure-" + current.id} release={current} releases={releases.filter(r => r.universe_id === current.universe_id)}
+            saved={async row => {
+              client.setQueryData([...key, row.id], row);
+              await client.invalidateQueries({ queryKey: key, exact: true });
+              select(row.id);
+              toast("Published structure v" + row.number + ". Existing books kept their releases.", "success");
+            }} />
           {books.isError && <p role="alert">Could not load books.</p>}
           {books.data && <Membership key={current.id} books={books.data} initial={book?.id} release={current}
             select={select} />}

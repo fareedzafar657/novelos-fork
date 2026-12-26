@@ -33,3 +33,20 @@ The editor accepts a JSON file up to 1 MiB with a required name and format versi
 Links leave manuscripts, Codex entries and privacy settings in place. Local recycle bin recovery preserves the link. Encrypted workspace rehearsals include all libraries and release pins. Portable book ZIPs omit them and restore as standalone books.
 
 Migration `c81d2f4a1b30` adds three tables at server startup. Back up before deployment. Downgrade refuses to discard populated libraries or links.
+
+## Custom structure and records
+
+Open **Structure and records** on the latest release. Treat these records as shared library data. Keep private story notes in their own books.
+
+1. Under **Categories**, add an entity type and expand it. Give it a name and description. Choose a parent to inherit its fields. Rename a field in place to retain its identity. For a category split, add one or more new categories and reassign selected records.
+2. Add text, number, yes/no or relationship fields. Use a target category for relationships. A record of a subtype also qualifies. Numbers support inclusive limits and arithmetic on two numeric fields. Conditions compare another scalar field against one value. Calculations use structured operators only.
+3. Under **Records**, enter known values and source locators. Leave unknowns blank. Changing a supplied value clears its evidence so you can review the source. Required unknowns and calculations missing inputs stay pending. Inactive values are retained and excluded from the active result.
+4. Use **Mappings** to copy a value from the prior release to an empty field of the same type. Each choice applies to one record. A matching label or description can prompt a suggestion if the old value has a source locator. Locators are author supplied. Check the cited source before accepting. Preview again after changing selections.
+5. **Preview structure** validates references, types, bounds and dependencies. Correct broken links, cycles and divisions by zero before publishing. Review affected records, outgoing values, suggestions and book pins. Missing required values may remain pending. **Publish new release** saves the reviewed structure and record snapshot together. Unsaved edits are held in the current editor only.
+6. **Values** shows the saved release. To recover an earlier structure and its records, use **Rollback** on the latest release. Preview and confirm to create a new release. The current terminology and previous releases remain available. Change individual book pins separately.
+
+Optional AI mapping sends field keys, labels and types through a selected agent on a book pinned to this release. Existing access, provider and spending checks apply. Protected books are ineligible. No record values or source locators enter the mapping prompt. Suggestions require manual selection and a separate publication preview.
+
+Exported templates include category and field definitions. Record values and their evidence stay in the workspace. Encrypted workspace recovery includes the release snapshots. Revision `d701b42c61ad` adds the snapshot table. Downgrade refuses to discard populated structures.
+
+This editor supports up to 40 categories, 64 direct fields per category, 128 fields including inherited fields, 500 records per release and 1,000 selected mappings per preview. The preview lists up to 200 evidence suggestions. Use manual mappings for additional choices. This is a structured authoring tool. Bulk source ingestion and evidence adjudication are separate workflows.

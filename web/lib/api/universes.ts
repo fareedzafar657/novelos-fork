@@ -2,6 +2,7 @@ import { api } from "@/lib/api";
 
 export type Template = {
   format_version: number;
+  structure?: import("./structure").Structure;
   name: string;
   description: string;
   aliases: { alias: string; target: string }[];
