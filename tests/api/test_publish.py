@@ -71,7 +71,8 @@ def test_media_rejects_non_images(client, project):
     assert r.status_code == 415
 
 
-def test_media_import_from_url(client, project, monkeypatch):
+def test_media_import_from_url(client, project, monkeypatch, permit_stub):
+    permit_stub(project['id'], ('browser', 'web', False))
     from server.publish import media as store
 
     monkeypatch.setattr(store, "fetch_url", lambda url: (_png(10, 10), "image/png", "remote.png"))

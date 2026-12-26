@@ -114,7 +114,8 @@ def test_models_listing_uses_connection_credentials(client, monkeypatch):
     assert "ok-conn-key" not in res.text
 
 
-def test_test_endpoint_and_friendly_error(client, monkeypatch):
+def test_test_endpoint_and_friendly_error(client, monkeypatch, permit_stub):
+    permit_stub('studio', ('ollama_cloud', 'test', False))
     from server import llm
 
     class Fake:

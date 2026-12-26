@@ -20,3 +20,14 @@ def client(isolated_database, monkeypatch):
 @pytest.fixture
 def project(client):
     return client.post("/api/projects", json={"title": "The Glass Orchard", "genre": "Literary"}).json()
+
+
+@pytest.fixture
+def permit_stub(client):
+    """Explicitly authorize only the named mock transports in this isolated database."""
+    def permit(scope, *routes):
+        body = {"revision": 0, "limits": [{"period": "day", "amount": 10000}], "grants": [
+            {"provider": pid, "operation": op, "background": bg, "manuscript": True,
+             "source": True, "fixed": 1} for pid, op, bg in routes]}
+        client.put("/api/settings/usage/" + scope, json=body).raise_for_status()
+    return permit

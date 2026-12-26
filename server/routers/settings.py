@@ -538,8 +538,8 @@ def test_connection(cid: str, session: Session = Depends(get_session)) -> dict:
     t0 = time.perf_counter()
     try:
         client = llm.client_for(route, max_tokens=40)
-        text = client.complete(system="You are a terse assistant.",
-                               user="Say hello to a novelist in one short sentence.")
+        text = llm.request_text(client, route, "You are a terse assistant.",
+                                "Say hello to a novelist in one short sentence.", "test")
         if not text.strip():
             raise llm.LLMError("Empty response")
     except Exception as e:

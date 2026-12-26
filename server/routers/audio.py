@@ -21,6 +21,7 @@ from ..db import get_session, session_scope
 from ..models import Chapter, CodexEntry, Connection, Project
 from ..models.audio_extra import AudioCast, AudioTrack, Pronunciation
 from ..services import access
+from ..services import dispatch_policy as dispatch
 
 router = APIRouter(tags=["audio"])
 
@@ -184,6 +185,18 @@ class SampleIn(BaseModel):
     text: str = ""
 
 
+def _speak(pid: str, provider: str, content: str, voice: str, style: str, key: str, background: bool) -> bytes:
+    if provider not in tts.PROVIDERS:
+        raise tts.TTSError("Unknown narration provider.")
+    spec = tts.PROVIDERS[provider]
+    parts = []
+    for chunk in tts.chunk_text(content, spec.max_chars):
+        with dispatch.attempt(provider, "audio", project=pid, background=background, model=spec.default_model,
+                              input_bytes=len((chunk + style).encode()), source=False):
+            parts.append(tts.synthesize(provider, chunk, voice=voice, style=style, api_key=key))
+    return b"".join(parts)
+
+
 @router.post("/projects/{pid}/audio/sample")
 def sample(pid: str, body: SampleIn, session: Session = Depends(get_session)) -> Response:
     """A one- or two-sentence voice preview. Not saved."""
@@ -194,8 +207,8 @@ def sample(pid: str, body: SampleIn, session: Session = Depends(get_session)) ->
     sentences = re.split(r"(?<=[.!?])\s+", text)
     text = pronounce.apply(" ".join(sentences[:2])[:400], _pairs(session, pid))
     try:
-        data = tts.synthesize(body.provider, text, voice=body.voice, style=body.style_instructions,
-                              api_key=_key(session, body.provider))
+        data = _speak(pid, body.provider, text, body.voice, body.style_instructions,
+                      _key(session, body.provider), False)
     except tts.TTSError as e:
         raise HTTPException(400, str(e)) from e
     return Response(data, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
@@ -289,7 +302,7 @@ def render_chapter(pid: str, n: int, body: RenderIn | None = None, session: Sess
         for i, (prov, voice, style, seg) in enumerate(steps):
             if run_id != "inline":
                 jobs.check(run_id)
-            parts.append(tts.synthesize(prov, seg, voice=voice, style=style, api_key=keys[prov]))
+            parts.append(_speak(pid, prov, seg, voice, style, keys[prov], True))
             events.publish(pid, "run.progress", {"id": run_id, "done": i + 1, "total": len(steps)})
         data = b"".join(parts)
         path = _audio_dir(pid) / f"chapter-{n:03d}-{sha[:10]}.mp3"

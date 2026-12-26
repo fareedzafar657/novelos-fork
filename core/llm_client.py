@@ -683,7 +683,7 @@ class LLMClient:
             session = boto3.Session(profile_name=profile, region_name=region)
             return session.client("bedrock-runtime", config=Config(
                 read_timeout=max(self.timeout, 1.0), connect_timeout=min(self.timeout, 10.0),
-                retries={"max_attempts": 1, "mode": "standard"}))
+                retries={"total_max_attempts": 1, "mode": "standard"}))
         except Exception as e:  # missing profile, bad region, no credentials library
             raise LLMError(f"AWS Bedrock isn't configured: {e}") from e
 
@@ -732,7 +732,7 @@ class LLMClient:
         if not key:
             raise LLMError("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set.")
         from google.genai import types  # type: ignore
-        opts = {"timeout": int(self.timeout * 1000)}  # genai takes milliseconds
+        opts: dict = {"timeout": int(self.timeout * 1000), "retry_options": {"attempts": 1}}  # genai takes milliseconds
         if self._explicit_base_url:
             opts["base_url"] = self._explicit_base_url
         return genai.Client(api_key=key, http_options=types.HttpOptions(**opts))
@@ -933,7 +933,7 @@ class LLMClient:
             raise LLMError("Vertex AI needs GOOGLE_CLOUD_PROJECT (or VERTEX_PROJECT) set to your project id.")
         location = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("VERTEX_LOCATION") or "us-central1"
         return genai.Client(vertexai=True, project=project, location=location,
-                            http_options=types.HttpOptions(timeout=int(self.timeout * 1000)))
+                            http_options=types.HttpOptions(timeout=int(self.timeout * 1000), retry_options={"attempts": 1}))
 
     # ----- public API
 

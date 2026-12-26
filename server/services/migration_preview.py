@@ -151,7 +151,7 @@ def _copy_and_compare(source: Connection, target: Connection) -> dict[str, int]:
         if TABLE_CLASSES[name] == EPHEMERAL:
             continue
         columns = [c for c in table.columns if c.name not in EXPORT_OMITTED.get(name, set())]
-        query = sa.select(*columns).order_by(table.c.id)
+        query = sa.select(*columns).order_by(*table.primary_key.columns)
         expected = hashlib.sha256()
         count = 0
         for batch in source.execute(query).mappings().partitions(250):

@@ -71,7 +71,8 @@ def test_http_errors_are_explained():
         imagegen.generate("runway", "x y z", api_key="k", http=client, sleep=lambda s: None)
 
 
-def test_generate_files_into_media_and_sets_portrait(client, project, monkeypatch):
+def test_generate_files_into_media_and_sets_portrait(client, project, monkeypatch, permit_stub):
+    permit_stub(project['id'], ('runway', 'image', True))
     pid = project["id"]
     client.post("/api/settings/connections", json={"provider": "runway", "api_key": "rk"})
     entry = client.post(f"/api/projects/{pid}/codex", json={"kind": "character", "name": "Iris Vale",

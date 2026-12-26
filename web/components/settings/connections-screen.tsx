@@ -11,6 +11,7 @@ import { settingsApi, settingsKeys, type Connection, type ProviderInfo } from "@
 import { AddConnectionSheet } from "./add-connection-sheet";
 import { CopyButton } from "./copy-button";
 import { ConnectionStatus, TaskRouting } from "./task-routing";
+import { UsagePanel } from "./usage-panel";
 import { OllamaCard } from "./ollama-card";
 import { BrandIcon } from "@/components/brand-icon";
 
@@ -41,6 +42,7 @@ export function ConnectionsScreen() {
         </div>
         <Badge tone={list.length ? "pass" : "neutral"} dot>{list.length} saved</Badge>
       </header>
+      <UsagePanel providers={providers.data ?? []} />
 
       <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <section>

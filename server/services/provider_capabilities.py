@@ -47,6 +47,9 @@ def validate(pid: str, model: str) -> None:
 
 def diagnostic(exc: Exception) -> tuple[str, str]:
     """Map errors to bounded messages. Exceptions may contain secrets or manuscript excerpts."""
+    from .dispatch_policy import Denied
+    if isinstance(exc, Denied):
+        return "paused", str(exc)
     detail = str(exc).lower()
     if "not found on path" in detail:
         return "missing", "CLI missing. Install it and restart the studio."

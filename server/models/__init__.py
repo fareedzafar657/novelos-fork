@@ -22,6 +22,7 @@ from .studio import (
     VoiceProfile,
     VoiceSample,
 )
+from .usage import DispatchAttempt, DispatchConfig
 
 __all__ = [
     "Agent",
@@ -34,6 +35,8 @@ __all__ = [
     "ContinuityExemption",
     "CoverDesign",
     "Disclosure",
+    "DispatchAttempt",
+    "DispatchConfig",
     "Media",
     "Memory",
     "Message",

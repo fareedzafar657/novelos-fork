@@ -18,12 +18,13 @@ from dataclasses import dataclass
 from sqlmodel import Session, select
 
 from core import llm_fake
-from core.llm_client import LLMClient, LLMError
+from core.llm_client import LLMClient, LLMError, ollama_local_base, with_retry
 from core.model_catalog import check_base_url
 
 from . import keystore
 from .models import Agent, Connection
 from .models.settings_extra import RoleDefault
+from .services import dispatch_policy as dispatch
 from .services import provider_capabilities as caps
 
 __all__ = ["LLMError", "Route", "client_for", "complete", "resolve", "route_for_connection", "stream"]
@@ -122,6 +123,48 @@ def client_for(route: Route | None, max_tokens: int | None = None) -> LLMClient:
     return LLMClient(**kwargs)
 
 
+def _guard(client, route, system, user, operation, agent=None, task=None):
+    from contextlib import nullcontext
+
+    pid = getattr(client, "provider_name", None) or (route.provider if route else "")
+    if pid == "fake" and llm_fake.forced():
+        return nullcontext({})
+    base = route.base_url if route else ""
+    if pid == "ollama":
+        base = base or os.getenv("OLLAMA_BASE_URL", ollama_local_base())
+    return dispatch.attempt(pid, operation, project=agent.project_id if agent else "",
+                            agent=agent.id if agent else "", model=getattr(client, "model", ""),
+                            input_bytes=len(system.encode()) + len(user.encode()),
+                            output_bound=getattr(client, "max_tokens", 4096), base=base,
+                            task=task or "", manuscript=operation != "test", source=operation != "test")
+
+
+def request_text(client, route, system, user, operation="text", agent=None, task=None):
+    # The reservation must sit INSIDE retry, not around the whole retry loop.
+    def once():
+        with _guard(client, route, system, user, operation, agent, task) as usage:
+            client.last_usage = {}
+            try:
+                send = getattr(client, "_complete_once", client.complete)
+                return send(system=system, user=user)
+            finally:
+                usage.update(client.last_usage or {})
+    return with_retry(once)
+
+
+def _chunks(client, route, system, user, operation, agent=None, task=None):
+    if getattr(client, "provider_name", "") in ("gemini", "vertex"):
+        # Buffered adapters normally delegate back to complete() with its own retries.
+        yield request_text(client, route, system, user, operation, agent, task)
+        return
+    with _guard(client, route, system, user, operation, agent, task) as usage:
+        client.last_usage = {}
+        try:
+            yield from client.complete_stream(system=system, user=user)
+        finally:
+            usage.update(client.last_usage or {})
+
+
 def complete(session: Session, system: str, user: str, *, agent: Agent | None = None,
              max_tokens: int | None = None, task: str | None = None) -> tuple[str, Route | None, str]:
     """Run one completion. Returns (text, route, model_used)."""
@@ -130,7 +173,7 @@ def complete(session: Session, system: str, user: str, *, agent: Agent | None = 
     check_project_dispatch(session, agent)
     route = resolve(session, agent, task=task or caps.active_task.get())
     client = client_for(route, max_tokens)
-    text = client.complete(system=system, user=user)
+    text = request_text(client, route, system, user, agent=agent, task=task)
     _usage.value = dict(client.last_usage) if client.last_usage else {}
     return text, route, client.model or ""
 
@@ -147,7 +190,7 @@ def last_usage() -> dict:
 def stream(route: Route | None, system: str, user: str, *, max_tokens: int | None = None) -> Iterator[str]:
     """Yield text chunks for a resolved route (used by the playground)."""
     client = client_for(route, max_tokens)
-    yield from client.complete_stream(system=system, user=user)
+    yield from _chunks(client, route, system, user, "playground")
 
 
 def complete_streaming(session: Session, system: str, user: str, *, on_text: Callable[[str], None],
@@ -162,8 +205,10 @@ def complete_streaming(session: Session, system: str, user: str, *, on_text: Cal
     route = resolve(session, agent, task=task or caps.active_task.get())
     client = client_for(route, max_tokens)
     text = ""
-    for chunk in client.complete_stream(system=system, user=user):
-        text += chunk
-        on_text(text)
+    from contextlib import closing
+    with closing(_chunks(client, route, system, user, "text", agent, task)) as chunks:
+        for chunk in chunks:
+            text += chunk
+            on_text(text)
     _usage.value = dict(client.last_usage) if client.last_usage else {}
     return text, route, client.model or ""

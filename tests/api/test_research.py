@@ -59,7 +59,9 @@ def fake_search(query, n=5):
 
 
 @pytest.fixture
-def swarm_stubs(monkeypatch):
+def swarm_stubs(monkeypatch, project, permit_stub):
+    permit_stub(project['id'], ('duckduckgo', 'web', True), ('browser', 'web', True))
+    monkeypatch.setattr(search_mod, "provider_name", lambda: "duckduckgo")
     monkeypatch.setattr(swarm, "SYNC", True)
     monkeypatch.setattr("server.llm.complete", fake_complete)
     monkeypatch.setattr(search_mod, "search", fake_search)

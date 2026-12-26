@@ -167,6 +167,8 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         if project.premise:
             bits.append(f"Premise: {project.premise}")
         for k, v in list((project.bible or {}).items())[:8]:
+            if "private" in k.lower() or "note" in k.lower():
+                continue
             if isinstance(v, (str, int, float)) and str(v):
                 bits.append(f"{k}: {str(v)[:300]}")
         user_parts.append("## Book\n" + "\n".join(bits))
@@ -207,7 +209,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
                            .order_by(col(PlotThread.priority)).limit(8)).all()
     if threads:
         user_parts.append("## Open plot threads\n" + "\n".join(
-            f"- {t.name} ({t.kind})" + (f": {t.notes[:160]}" if t.notes else "") for t in threads))
+            f"- {t.name} ({t.kind})" for t in threads))
 
     if task in ("edit", "revise", "check", "voice") and ch and ch.text:
         user_parts.append(f"## Current chapter text\n{ch.text}")

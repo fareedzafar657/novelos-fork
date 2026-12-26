@@ -6,6 +6,20 @@ Settings → Connections distinguishes a saved connection, an installed executab
 
 The **Test** action sends a short synthetic prompt to the selected connection and can use subscription or API quota. Its result is held in the server process until configuration changes or restart. A simulated test cannot mark a live route as working. Model discovery queries the provider separately. Claude presets are suggestions. Leave a CLI model blank to inherit the environment or CLI default.
 
+## Permissions and spending
+
+Open **Settings → Connections → Permissions and spending**. Existing connections start with no processing grants. Discovery, explicit sign-in checks and model lists do not grant access. A synthetic connection test and the playground each require their own studio approval. The playground accepts arbitrary text, so it requires both content categories.
+
+1. Select a book or the studio. Add a spending limit for metered calls. A blank filter covers the entire selected scope. When several limits match, every one must have room. Periods use UTC with Monday as the start of the week.
+2. Select the operation and provider. Agent jobs, retries, handoffs, generated images, narration renders, research and automatic embeddings run in background mode. Voice previews and URL imports are interactive. Approve each mode separately.
+3. Choose billing based on the actual account. Only use subscription for a CLI on a subscription and local for loopback Ollama serving local weights. CLI detection cannot verify the billing plan. Browser and DuckDuckGo support free web access. Paid web search, image and audio calls need a conservative per-request price.
+4. Review the content categories before approval. Agent and research prompts can combine manuscript and sources, so mixed prompts require both. Research also needs separate web access for the search service and browser. Plot notes are omitted from agent prompts. Existing protected books remain restricted to local workflows. A grant does not override access controls.
+5. Review **Recent activity** for attempts, denials, tokens when reported, estimated charges and usage against limits. The log keeps metadata without prompts, responses, API keys or URL contents. Changing the book switches both the settings and history. Portable book files exclude these local tables.
+
+Token estimates use UTF-8 input bytes plus 128 for framing and the requested output cap, rounded up to micro-USD at the configured model rates. Fixed pricing reserves the configured amount per call, including each narration chunk. Prices come from the owner, independently of evaluation fixtures. This is spending control against estimates. It cannot enforce an invoice ceiling at the provider.
+
+A retry or handoff checks the current permissions and remaining allowance again. Missing or interrupted usage stays charged at the reserved estimate for the original period. A subscription shows unknown monetary cost. Known free and local operations show zero. The panel warns at 80% and at the limit. A budget denial offers a one-time exception for the next matching provider, model, operation, agent, task, mode and estimate in that scope. This does not start a job, waive permissions or allow unbudgeted metered work. Cancel the exception in the same panel. Revoke a grant to stop subsequent attempts. Revocation cannot recall an already dispatched request.
+
 ## Task defaults
 
 Choose a task and a saved text connection in Settings → Connections → Task defaults. Select a model or leave the override blank. To clear the choice, select the studio default and save. The priority is book agent, studio role, task, studio connection, then environment selection. An agent's explicit model still takes priority when the provider is inherited. The task is the job being performed, including its supporting calls. A removed task connection needs a new choice. Failures never trigger a switch to a different provider.

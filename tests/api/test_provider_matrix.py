@@ -129,7 +129,8 @@ def test_missing_binary_bad_model_and_failed_test_do_not_certify(client, monkeyp
     assert client.get(URL + "/reachability").json()["state"] == "unknown"
 
 
-def test_connection_diagnostic_resets_on_model_change(client, monkeypatch):
+def test_connection_diagnostic_resets_on_model_change(client, monkeypatch, permit_stub):
+    permit_stub('studio', ('codex_cli', 'test', False))
     c = client.post(URL + "/connections", json={"provider": "codex_cli"}).json()
     path = URL + "/connections/" + c["id"]
     adapter = NS(model="sample", complete=lambda **kw: "example")
@@ -141,7 +142,8 @@ def test_connection_diagnostic_resets_on_model_change(client, monkeypatch):
     assert changed["diagnostics"]["tested_model"] == ""
 
 
-def test_task_defaults_inherit_and_fail_closed_on_removed_connection(client, project, monkeypatch):
+def test_task_defaults_inherit_and_fail_closed_on_removed_connection(client, project, monkeypatch, permit_stub):
+    permit_stub(project['id'], ('codex_cli', 'text', True))
     for pid in ("ollama", "codex_cli", "runway"):
         conn = client.post(URL + "/connections", json={"provider": pid}).json()
         if pid == "codex_cli":
@@ -205,7 +207,8 @@ def test_model_list_errors_and_context_limits_do_not_echo_payloads():
         assert kind == code and "private-data" not in message
 
 
-def test_cancel_stream_does_not_retry_or_switch_provider(client, project, monkeypatch):
+def test_cancel_stream_does_not_retry_or_switch_provider(client, project, monkeypatch, permit_stub):
+    permit_stub(project['id'], ('codex_cli', 'text', False))
     seen = []
 
     def chunks(**kw):
@@ -213,9 +216,10 @@ def test_cancel_stream_does_not_retry_or_switch_provider(client, project, monkey
         yield "first"
         pytest.fail("continued after cancellation")
 
-    monkeypatch.setattr(llm, "client_for", lambda *a: NS(complete_stream=chunks))
+    monkeypatch.setattr(llm, "client_for", lambda *a: NS(provider_name="codex_cli", complete_stream=chunks))
     with Session(engine()) as s, pytest.raises(jobs.Cancelled):
-        llm.complete_streaming(s, "s", "u", on_text=lambda _: stop())
+        llm.complete_streaming(s, "s", "u", agent=Agent(project_id=project["id"], name="G", role="guardian"),
+                               on_text=lambda _: stop())
     assert seen == ["first"]
 
 

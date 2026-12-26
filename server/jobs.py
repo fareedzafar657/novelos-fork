@@ -23,7 +23,7 @@ from . import events
 from .db import engine, session_scope
 from .models import Run
 from .models.base import now
-from .services import access, provider_capabilities
+from .services import access, dispatch_policy, provider_capabilities
 
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-agent")
 
@@ -228,17 +228,23 @@ def _execute(run_id: str, project_id: str, fn: Callable[[str], dict]) -> None:
             protected = access.policy(s, project_id) is not None
             current = s.get(Run, run_id)
             task = current.task if current else ""
+            agent = current.agent_id if current else None
         if protected:
             _set(run_id, status="failed", error=access.UNAVAILABLE, finished_at=now())
             events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
             return
+        job = dispatch_policy.current.set(dispatch_policy.Job(project_id, run_id, agent or ""))
         token = provider_capabilities.active_task.set(task)
         try:
             out = fn(run_id) or {}
         finally:
             provider_capabilities.active_task.reset(token)
+            dispatch_policy.current.reset(job)
         _set(run_id, status="done", output=out, finished_at=now())
         events.publish(project_id, "run.updated", {"id": run_id, "status": "done"})
+    except dispatch_policy.Denied as exc:
+        _set(run_id, status="failed", error=str(exc), output={"status": "paused"}, finished_at=now())
+        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
     except Cancelled:
         _set(run_id, status="cancelled", error="Stopped by the author", finished_at=now())
         events.publish(project_id, "run.updated", {"id": run_id, "status": "cancelled"})

@@ -52,6 +52,7 @@ function Form({
         <BrandIcon id={provider.id} size="md" tile />
         <p className="text-[14px] text-body">{provider.description}</p>
       </div>
+      <p className="text-xs text-muted">Saving a connection grants no processing access. Set permissions and spending separately for each book and for studio tests.</p>
       {provider.fields.includes("base_url") && (
         <Field label={provider.labels?.base_url ?? "Base URL"}>
           <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={provider.default_base_url || "https://…/v1"} />

@@ -30,6 +30,7 @@ from .. import events, jobs, llm
 from ..db import engine, session_scope
 from ..models import Memory, Project, ResearchSource, ResearchTask
 from ..models.base import now
+from ..services import dispatch_policy as dispatch
 from ..services import provider_capabilities
 from . import browser
 from . import search as search_mod
@@ -248,12 +249,27 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
 
     def do_search(q: str) -> list[dict]:
         try:
-            return search_mod.search(q, RESULTS_PER_QUERY)
+            provider = search_mod.provider_name()
+            with dispatch.attempt(provider, "web", project=pid, task="research", background=True,
+                                  input_bytes=len(q.encode())):
+                return search_mod.search(q, RESULTS_PER_QUERY)
+        except dispatch.Denied:
+            raise
         except Exception:
             return []
 
+    # Pool threads do not inherit the parent run, scope or cancellation context.
+    job = dispatch.current.get() or dispatch.Job(pid, task_id)
+
+    def scoped(fn, item):
+        token = dispatch.current.set(job)
+        try:
+            return fn(item)
+        finally:
+            dispatch.current.reset(token)
+
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="research-search") as pool:
-        results = list(pool.map(do_search, subs))
+        results = list(pool.map(lambda q: scoped(do_search, q), subs))
 
     seen: set[str] = set()
     plan_pages: list[tuple[str, str]] = []  # (sub-query, url)
@@ -279,20 +295,23 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
             n = counter["n"]
         _update(task_id, pid, progress=f"Reading page {n} of {total}")
         try:
-            page = browser.fetch(url)
+            with dispatch.attempt("browser", "web", project=pid, task="research", background=True, manuscript=False):
+                page = browser.fetch(url)
         except browser.FetchError:
             return []
         if not page.text.strip():
             return []
         try:
             return extract_findings(question, q, page)
+        except dispatch.Denied:
+            raise
         except Exception:
             return []
 
     findings: list[dict] = []
     if plan_pages:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="research-read") as pool:
-            for got in pool.map(read, plan_pages):
+            for got in pool.map(lambda item: scoped(read, item), plan_pages):
                 findings.extend(got)
     _check(task_id)
 

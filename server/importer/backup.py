@@ -79,6 +79,8 @@ TABLE_CLASSES: dict[str, str] = {
     "project": PROJECT,
     "projectaccess": LOCAL,
     "disclosure": LOCAL,
+    "dispatchconfig": LOCAL,
+    "dispatchattempt": LOCAL,
     "agent": PROJECT,
     "memory": PROJECT,
     "thread": PROJECT,

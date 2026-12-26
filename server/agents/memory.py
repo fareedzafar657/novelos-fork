@@ -28,6 +28,7 @@ from .. import events
 from ..models import Connection, Memory
 from ..models.base import now
 from ..services import access
+from ..services import dispatch_policy as dispatch
 
 KINDS = ("fact", "decision", "preference", "episode", "summary", "style", "research", "reflection")
 MAX_CANDIDATES = 500
@@ -60,7 +61,7 @@ def tokens(text: str) -> list[str]:
 _embed_disabled = False
 
 
-def _embed(session: Session, text: str) -> list[float] | None:
+def _embed(session: Session, text: str, project_id: str) -> list[float] | None:
     """Embedding from a local Ollama model, or None (fast, silent fallback)."""
     global _embed_disabled
     if _embed_disabled or os.environ.get("NOVEL_OS_NO_EMBED"):
@@ -68,15 +69,26 @@ def _embed(session: Session, text: str) -> list[float] | None:
     conn = session.exec(select(Connection).where(Connection.is_default == True)).first()  # noqa: E712
     if not conn or conn.provider != "ollama":
         return None
+    # A transaction already writing this SQLite book cannot reserve on a second connection.
+    # Defer optional enrichment instead of blocking the author or committing their work.
+    db = session.connection()
+    if db.dialect.name == "sqlite" and getattr(db.connection.driver_connection, "in_transaction", False):
+        return None
     base = (conn.base_url or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
     model = os.environ.get("NOVEL_OS_EMBED_MODEL", "nomic-embed-text")
     try:
         req = urllib.request.Request(f"{base}/api/embed", data=json.dumps({"model": model, "input": text[:4000]}).encode(),  # noqa: S310 - local provider
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as r:  # noqa: S310 - local provider
+        with (
+            dispatch.attempt("ollama", "embedding", project=project_id, model=model,
+                             background=True, base=base, input_bytes=len(text[:4000].encode())),
+            urllib.request.urlopen(req, timeout=3) as r,  # noqa: S310 - configured provider
+        ):
             data = json.loads(r.read())
         vec = (data.get("embeddings") or [None])[0]
         return vec if vec else None
+    except dispatch.Denied:
+        return None
     except Exception:
         _embed_disabled = True
         return None
@@ -103,7 +115,7 @@ def remember(session: Session, project_id: str, kind: str, content: str, agent_i
     m = Memory(project_id=project_id, agent_id=agent_id, kind=kind if kind in KINDS else "fact",
                content=content, chapter=chapter, source=source,
                importance=max(0.0, min(1.0, float(importance))), pinned=pinned,
-               embedding=None if protected else _embed(session, content),
+               embedding=None if protected else _embed(session, content, project_id),
                valid_from_chapter=max(0, valid_from if valid_from is not None else (chapter or 0)))
     session.add(m)
     if commit:
@@ -217,7 +229,7 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
     cands = list(session.exec(stmt).all())
     if not cands:
         return []
-    qvec = _embed(session, query) if any(m.embedding for m in cands) else None
+    qvec = _embed(session, query, project_id) if any(m.embedding for m in cands) else None
     picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
     if touch and picked:
         ts = now()
