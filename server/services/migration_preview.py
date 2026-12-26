@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -196,7 +197,9 @@ def _rehearse(source: Connection, url: str) -> dict[str, Any]:
                 if target.scalar(sa.text("SELECT current_database()")) != dest.database:
                     raise PreviewError("Connected database differs from the requested rehearsal target.")
                 target.exec_driver_sql("SET LOCAL TIME ZONE 'UTC'")
+                started = time.perf_counter()
                 version = _probe_vector(target)
+                vector_ms = (time.perf_counter() - started) * 1000
                 target.execute(sa.schema.CreateSchema(schema))
                 target.execute(sa.text("SELECT set_config('search_path', :schema, true)"), {"schema": schema})
                 if target.scalar(sa.text("SELECT current_schema()")) != schema:
@@ -209,7 +212,9 @@ def _rehearse(source: Connection, url: str) -> dict[str, Any]:
                 tx.rollback()
             if sa.inspect(target).has_schema(schema):
                 raise PreviewError("Rehearsal schema survived rollback.")
-            return {"vector_version": version, "verified_rows": verified, "rolled_back": True}
+            return {"vector_version": version, "verified_rows": verified, "rolled_back": True,
+                    "vector_probe_ms": round(vector_ms, 2),
+                    "rehearsal_ms": round((time.perf_counter() - started) * 1000, 2)}
     finally:
         engine.dispose()
 

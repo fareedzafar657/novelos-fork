@@ -70,3 +70,5 @@ eval/results/
 # Local planning and code intelligence
 /planning/
 /graphify-out/
+*.nosbackup
+.novelos-target

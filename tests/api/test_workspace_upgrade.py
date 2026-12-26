@@ -167,6 +167,7 @@ def test_real_pgvector_rehearsal_and_interrupted_rollback(snapshot, monkeypatch)
     report = migration.preview(path, media, rehearsal_url=url)
     result = report["rehearsal"]
     assert result["vector_version"] and result["rolled_back"]
+    assert result["rehearsal_ms"] >= result["vector_probe_ms"] >= 0
     for table in ("project", "chapter", "chapterversion", "memory", "betareader", "connection", "media"):
         assert result["verified_rows"][table] == 1
 

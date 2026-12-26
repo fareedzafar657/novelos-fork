@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkspaceSetup } from "./workspace-setup";
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Search } from "lucide-react";
 import { useState } from "react";
@@ -99,6 +101,7 @@ export function FirstRunModel({ onContinue, onSkip }: { onContinue: () => void; 
         anywhere until you write or ask an agent for help. You can change this later in Connections.
       </p>
 
+      <WorkspaceSetup />
       <div className="mt-10">
         <h2 className="label mb-3">Found on this machine</h2>
         {offers.length === 0 ? (

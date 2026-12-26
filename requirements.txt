@@ -6,6 +6,8 @@ alembic>=1.13
 python-multipart>=0.0.9
 python-dotenv>=1.0
 httpx>=0.27
+cryptography>=43
+psutil>=6
 
 # Model providers (install what you use)
 anthropic>=0.40.0
