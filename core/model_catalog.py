@@ -193,10 +193,12 @@ def _http_json(url: str, headers: dict[str, str]) -> Any:
 
 def _ollama_models(payload: Any) -> list[dict[str, Any]]:
     out = []
-    for m in (payload or {}).get("models", []):
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise ValueError("Missing models")
+    for m in payload["models"]:
         name = m.get("name") or m.get("model")
-        if not name:
-            continue
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Invalid model")
         details = m.get("details") or {}
         out.append({
             "id": name,
@@ -208,8 +210,12 @@ def _ollama_models(payload: Any) -> list[dict[str, Any]]:
 
 
 def _openai_models(payload: Any) -> list[dict[str, Any]]:
-    data = (payload or {}).get("data", [])
-    return [{"id": m["id"]} for m in data if isinstance(m, dict) and m.get("id")]
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Missing data")
+    data = payload["data"]
+    if any(not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"].strip() for m in data):
+        raise ValueError("Invalid model")
+    return [{"id": m["id"]} for m in data]
 
 
 def list_models(
@@ -244,14 +250,13 @@ def list_models(
     except urllib.error.HTTPError as e:
         hint = " Check the API key." if e.code in (401, 403) else ""
         return _fail(provider, locals().get("endpoint", ""), f"HTTP {e.code}.{hint}")
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        reason = getattr(e, "reason", e)
-        msg = f"Couldn't reach the server ({reason})."
+    except (urllib.error.URLError, TimeoutError, OSError, httpx.HTTPError):
+        msg = "Couldn't reach the model catalog."
         if provider == "ollama":
             msg = "Ollama isn't running. Start it with `ollama serve`, or set OLLAMA_HOST."
         return _fail(provider, locals().get("endpoint", ""), msg)
-    except (ValueError, KeyError, TypeError) as e:
-        return _fail(provider, locals().get("endpoint", ""), f"Unexpected response: {e}")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return _fail(provider, locals().get("endpoint", ""), "Unexpected model catalog response.")
 
     models.sort(key=lambda m: m["id"])
     return {"ok": True, "provider": provider, "endpoint": endpoint, "models": models, "error": None}

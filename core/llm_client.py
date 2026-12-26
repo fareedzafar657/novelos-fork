@@ -243,14 +243,60 @@ STREAMING_CLIS = {"codex_cli", "cursor_cli", "gemini_cli"}
 
 
 def find_cli(binary: str) -> str | None:
-    """Desktop launches can inherit a PATH missing the per-user Codex install."""
+    """Use the same resolver for offers, diagnostics and execution. Never launch a probe here."""
     found = shutil.which(binary)
-    if found or binary != "codex" or os.name != "nt":
+    if found or binary not in ("codex", "claude"):
         return found
-    local = os.environ.get("LOCALAPPDATA")
-    if local and os.path.isabs(local):
-        return shutil.which(os.path.join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"))
+    folders = []
+    if os.name == "nt":
+        local = os.getenv("LOCALAPPDATA", "")
+        roaming = os.getenv("APPDATA", "")
+        if binary == "codex" and os.path.isabs(local):
+            folders.append(os.path.join(local, "Programs", "OpenAI", "Codex", "bin"))
+        if os.path.isabs(roaming):
+            folders.append(os.path.join(roaming, "npm"))
+    folders.append(os.path.normpath(os.path.expanduser("~/.local/bin")))
+    if os.name != "nt":
+        folders.extend(["/opt/homebrew/bin", "/usr/local/bin"])
+    for folder in folders:
+        if os.path.isabs(folder):
+            for ext in ((".exe", ".cmd") if os.name == "nt" else ("",)):
+                path = shutil.which(os.path.join(folder, binary + ext))
+                if path:
+                    return path
     return None
+
+
+def cli_login_status(provider: str) -> str:
+    """Explicit status action only. Never return account details or CLI output."""
+    if provider not in ("codex_cli", "claude_cli"):
+        return "unsupported"
+    codex = provider == "codex_cli"
+    exe = find_cli("codex" if codex else "claude")
+    if not exe:
+        return "missing"
+    args = ["login", "status"] if codex else ["auth", "status", "--json"]
+    try:
+        proc = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", timeout=5,
+                              env=_cli_env("codex_cli" if codex else "claude"))
+        if codex:
+            output = (proc.stdout + " " + proc.stderr).strip().lower()
+            if output.startswith("not logged in"):
+                return "signed_out"
+            if proc.returncode == 0 and output.startswith("logged in"):
+                return "signed_in"
+        else:
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict) and isinstance(data.get("loggedIn"), bool):
+                if not data["loggedIn"]:
+                    return "signed_out"
+                if proc.returncode == 0:
+                    return "signed_in"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
 
 _NON_INTERACTIVE_PREAMBLE = (
     "You are operating as a non-interactive text-generation engine, not a "
@@ -447,7 +493,7 @@ class LLMClient:
         if os.environ.get("NOVEL_OS_API_KEY") and os.environ.get("NOVEL_OS_BASE_URL"):
             return "openai_compatible"
         # Preserve Claude preference when both login clients are installed.
-        if shutil.which("claude"):
+        if find_cli("claude"):
             return "claude_cli"
         if find_cli("codex"):
             return "codex_cli"
@@ -513,7 +559,7 @@ class LLMClient:
 
     def _build_claude_cli(self) -> str:
         """Locate the Claude Code CLI. The 'backend' is just the path to the binary."""
-        cli = shutil.which("claude")
+        cli = find_cli("claude")
         if not cli:
             raise LLMError(
                 "The Claude Code CLI ('claude') was not found on PATH. Install it from "

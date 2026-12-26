@@ -3,24 +3,28 @@
 Route resolution order:
   1. the Agent's own provider/model override (set per book in the Agent room)
   2. the studio RoleDefault for the agent's role (Settings > Agents)
-  3. the default Connection (Settings > Connections)
-  4. environment auto-detect inside core.llm_client (OLLAMA_API_KEY, ANTHROPIC_API_KEY, ...)
+  3. the task default for this job
+  4. the default Connection (Settings > Connections)
+  5. environment auto-detect inside core.llm_client (OLLAMA_API_KEY, ANTHROPIC_API_KEY, ...)
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from sqlmodel import Session, select
 
+from core import llm_fake
 from core.llm_client import LLMClient, LLMError
 from core.model_catalog import check_base_url
 
 from . import keystore
 from .models import Agent, Connection
 from .models.settings_extra import RoleDefault
+from .services import provider_capabilities as caps
 
 __all__ = ["LLMError", "Route", "client_for", "complete", "resolve", "route_for_connection", "stream"]
 
@@ -43,7 +47,7 @@ class Route:
     model: str
     base_url: str = ""
     api_key: str = ""
-    source: str = ""  # agent | role | default
+    source: str = ""  # agent | role | task | default | environment | playground
     temperature: float | None = None
 
     def __repr__(self) -> str:  # never leak the key into logs
@@ -61,7 +65,8 @@ def _route_for_provider(conns: dict[str, Connection], provider: str, model: str,
     return Route(provider, model, "", "", source)
 
 
-def resolve(session: Session, agent: Agent | None = None, role: str | None = None) -> Route | None:
+def resolve(session: Session, agent: Agent | None = None, role: str | None = None, *,
+            task: str | None = None) -> Route | None:
     """Pick the route for an agent (or a bare role). None means 'let LLMClient auto-detect from env'."""
     conns = {c.provider: c for c in session.exec(select(Connection)).all()}
     if agent and agent.provider:
@@ -76,16 +81,31 @@ def resolve(session: Session, agent: Agent | None = None, role: str | None = Non
             r = _route_for_provider(conns, rd.provider, model, "role")
             r.temperature = rd.temperature
             return r
+    if task in caps.TASKS:
+        pref = session.exec(select(RoleDefault).where(RoleDefault.role == caps.TASK_PREFIX + task)).first()
+        if pref and pref.provider:
+            if pref.provider not in conns:
+                raise LLMError("Task connection was removed. Update task routing in Settings.")
+            return route_for_connection(conns[pref.provider], (agent.model if agent else "") or pref.model, "task")
     default = next((c for c in conns.values() if c.is_default), None)
     if default:
         model = (agent.model if agent and agent.model else "") or default.default_model
         return route_for_connection(default, model, "default")
+    if agent and agent.model:
+        try:
+            provider = "fake" if llm_fake.forced() else LLMClient._resolve_provider().lower()
+        except LLMError:
+            return None  # Leave the cast editable before the first provider is configured.
+        return Route(provider, agent.model, source="environment")
     return None
 
 
 def client_for(route: Route | None, max_tokens: int | None = None) -> LLMClient:
     if route is None:
-        return LLMClient(max_tokens=max_tokens)
+        provider = "fake" if llm_fake.forced() else LLMClient._resolve_provider().lower()
+        caps.validate(provider, os.getenv("NOVEL_OS_MODEL", ""))
+        return LLMClient(provider=provider, max_tokens=max_tokens)
+    caps.validate(route.provider, route.model or os.getenv("NOVEL_OS_MODEL", ""))
     kwargs: dict = {"provider": route.provider, "model": route.model or None, "max_tokens": max_tokens,
                     "temperature": route.temperature}
     if route.api_key:
@@ -103,12 +123,12 @@ def client_for(route: Route | None, max_tokens: int | None = None) -> LLMClient:
 
 
 def complete(session: Session, system: str, user: str, *, agent: Agent | None = None,
-             max_tokens: int | None = None) -> tuple[str, Route | None, str]:
+             max_tokens: int | None = None, task: str | None = None) -> tuple[str, Route | None, str]:
     """Run one completion. Returns (text, route, model_used)."""
     from .providers_guard import check_project_dispatch
 
     check_project_dispatch(session, agent)
-    route = resolve(session, agent)
+    route = resolve(session, agent, task=task or caps.active_task.get())
     client = client_for(route, max_tokens)
     text = client.complete(system=system, user=user)
     _usage.value = dict(client.last_usage) if client.last_usage else {}
@@ -131,7 +151,7 @@ def stream(route: Route | None, system: str, user: str, *, max_tokens: int | Non
 
 
 def complete_streaming(session: Session, system: str, user: str, *, on_text: Callable[[str], None],
-                       agent: Agent | None = None, max_tokens: int | None = None,
+                       agent: Agent | None = None, max_tokens: int | None = None, task: str | None = None,
                        ) -> tuple[str, Route | None, str]:
     """Like complete(), but calls on_text(text_so_far) as chunks arrive.
 
@@ -139,7 +159,7 @@ def complete_streaming(session: Session, system: str, user: str, *, on_text: Cal
     from .providers_guard import check_project_dispatch
 
     check_project_dispatch(session, agent)
-    route = resolve(session, agent)
+    route = resolve(session, agent, task=task or caps.active_task.get())
     client = client_for(route, max_tokens)
     text = ""
     for chunk in client.complete_stream(system=system, user=user):

@@ -2,7 +2,14 @@ import { api, ApiError } from "@/lib/api";
 import { isDesktop } from "@/lib/desktop";
 import { forgetConnectionKey, stageConnectionKey } from "@/lib/desktop-keys";
 
+export interface TaskRoute { task: string; provider: string; model: string }
+
 export interface ProviderInfo {
+  operations?: {
+    text: boolean; streaming: string; models: string; model_override: boolean;
+    login_check: boolean; temperature: boolean; context_tokens: number | null;
+    vision: string; embeddings: string; ocr: string;
+  };
   id: string;
   label: string;
   description: string;
@@ -18,6 +25,10 @@ export interface ProviderInfo {
 }
 
 export interface Connection {
+  operations?: ProviderInfo["operations"];
+  diagnostics?: {
+    detection: string; credential: string; login: string; model: string; request: string; tested_model: string;
+  };
   id: string;
   provider: string;
   label: string;
@@ -52,6 +63,7 @@ export interface ConnectionInput {
 }
 
 export interface TestResult {
+  simulated?: boolean;
   ok: boolean;
   latency_ms: number;
   model: string;
@@ -94,6 +106,7 @@ export const settingsKeys = {
   connections: ["settings", "connections"] as const,
   models: (id: string) => ["settings", "models", id] as const,
   roles: ["settings", "roles"] as const,
+  tasks: ["settings", "tasks"] as const,
 };
 
 /** Which provider a connection row belongs to (desktop keychain entries are named by provider). */
@@ -133,6 +146,9 @@ export const settingsApi = {
   setDefault: (id: string) => api.post<Connection>(`/settings/connections/${id}/default`),
   test: (id: string) => api.post<TestResult>(`/settings/connections/${id}/test`),
   models: (id: string) => api.get<ModelList>(`/settings/connections/${id}/models`),
+  loginStatus: (id: string) => api.post<{ login: string }>("/settings/connections/" + id + "/login-status"),
+  tasks: () => api.get<TaskRoute[]>("/settings/tasks"),
+  saveTask: (route: TaskRoute) => api.put<TaskRoute[]>("/settings/tasks", route),
   roles: () => api.get<RoleDefault[]>("/settings/roles"),
   saveRoles: (rows: RoleDefault[]) => api.put<RoleDefault[]>("/settings/roles", rows),
 };

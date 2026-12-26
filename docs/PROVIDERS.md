@@ -1,5 +1,19 @@
 # Provider verification
 
+## Reading connection status
+
+Settings → Connections distinguishes a saved connection, an installed executable, a sign-in check, a model choice and the last explicit text test. The sign-in button runs a status command for Codex or Claude without sending a writing prompt. An unknown result can mean that the installed CLI does not recognize the command. No account details are displayed. A CLI can use remote inference.
+
+The **Test** action sends a short synthetic prompt to the selected connection and can use subscription or API quota. Its result is held in the server process until configuration changes or restart. A simulated test cannot mark a live route as working. Model discovery queries the provider separately. Claude presets are suggestions. Leave a CLI model blank to inherit the environment or CLI default.
+
+## Task defaults
+
+Choose a task and a saved text connection in Settings → Connections → Task defaults. Select a model or leave the override blank. To clear the choice, select the studio default and save. The priority is book agent, studio role, task, studio connection, then environment selection. An agent's explicit model still takes priority when the provider is inherited. The task is the job being performed, including its supporting calls. A removed task connection needs a new choice. Failures never trigger a switch to a different provider.
+
+Capabilities describe the current adapter. Buffered streaming returns a whole reply at once. Unknown context sizes are left unknown. The text gateway has no image analysis, OCR or embedding operation. The automated matrix in `tests/api/test_provider_matrix.py` exercises completion and streaming with test doubles. Live validation is separate and requires authorization for each route.
+
+## Catalog references
+
 Checked against each provider's public docs where fetched. `yes` = base URL, default model and key page confirmed; `partial` = some fields confirmed (see note); `no` = not checked or not confirmed, left as is; `removed` = dropped from the catalogue.
 
 | Provider | Base URL | Default model | Source | Verified |

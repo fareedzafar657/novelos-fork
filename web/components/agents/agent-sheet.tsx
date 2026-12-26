@@ -101,7 +101,7 @@ const ROLE = "__role";
 function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: (d: Partial<Draft>) => void }) {
   const conns = useQuery({ queryKey: settingsKeys.connections, queryFn: settingsApi.connections });
   const roles = useQuery({ queryKey: settingsKeys.roles, queryFn: settingsApi.roles });
-  const list = conns.data?.connections ?? [];
+  const list = (conns.data?.connections ?? []).filter(c => c.operations?.text !== false);
   const studio = list.find((c) => c.is_default);
   const roleDefault = roles.data?.find((r) => r.role === agent?.role && r.provider);
   const conn = draft.provider ? list.find((c) => c.provider === draft.provider) : undefined;
@@ -110,7 +110,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
   const models = useQuery({
     queryKey: settingsKeys.models(conn?.id ?? "none"),
     queryFn: () => settingsApi.models(conn!.id),
-    enabled: !!conn && source !== STUDIO,
+    enabled: !!conn && source !== STUDIO && conn.operations?.models !== "unsupported",
     staleTime: 5 * 60_000,
   });
   const modelIds = models.data?.models.map((m) => m.id) ?? [];
@@ -135,7 +135,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
             ...(draft.provider && !conn ? [{ value: draft.provider, label: `${draft.provider} (not connected)`, icon: <BrandIcon id={draft.provider} size="xs" /> }] : []),
           ]} />
       {source !== ROLE && source !== STUDIO && (
-        <Select aria-label="Model" value={draft.model} onChange={(v) => set({ model: v })} className="w-full" disabled={models.isLoading}
+        <Select aria-label="Model" value={draft.model} onChange={(v) => set({ model: v })} className="w-full" disabled={models.isLoading || conn?.operations?.model_override === false}
           options={[
             { value: "", label: models.isLoading ? "Loading models…" : `Connection default${conn?.default_model ? ` (${conn.default_model})` : ""}` },
             ...modelIds.map((m) => ({ value: m, label: m })),
@@ -145,7 +145,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
       {agent && (
         <p className="text-[12px] text-muted">
           {dirty ? "Save to apply. " : ""}Effective now: <span className="font-semibold text-body">{agent.model_line}</span>
-          {source === ROLE && !roleDefault && " (no role default set, so the studio default is used)"}
+          {source === ROLE && !roleDefault && " (follows task and studio defaults)"}
         </p>
       )}
     </div>

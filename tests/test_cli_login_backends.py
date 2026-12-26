@@ -71,7 +71,7 @@ def test_binary_located_on_path(cli_env, name):
 
 def test_cli_offers_only_when_binary_present(cli_env):
     from server.routers import settings as st
-    cli_env.setattr(st.shutil, "which", lambda n: "/x" if n == "gemini" else None)
+    cli_env.setattr(llm_client.shutil, "which", lambda n: "/x" if n == "gemini" else None)
     assert st._has_cli("gemini_cli") is True
     assert st._has_cli("codex_cli") is False
     assert st._has_cli("cursor_cli") is False
@@ -306,3 +306,25 @@ def test_text_cli_missing_binary_clear_error(cli_env, name):
     with pytest.raises(LLMError) as exc:
         LLMClient(provider=name)
     assert TEXT_CLIS[name][0] in str(exc.value)
+
+
+@pytest.mark.parametrize("binary", ["claude", "codex"])
+@pytest.mark.parametrize("desktop", [False, True])
+def test_priority_clients_share_detection_and_execution(monkeypatch, tmp_path, binary, desktop):
+    from server.routers import settings as st
+
+    home = tmp_path / "user"
+    folder = home / ".local" / "bin" if desktop else tmp_path / "tools"
+    folder.mkdir(parents=True)
+    exe = folder / (binary + (".exe" if sys.platform == "win32" else ""))
+    exe.touch()
+    exe.chmod(0o700)
+    monkeypatch.setenv("NOVEL_OS_DESKTOP", "1" if desktop else "0")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home))
+    monkeypatch.setenv("PATH", str(tmp_path if desktop else folder))
+    provider = binary + "_cli"
+    assert st._has_cli(provider)
+    assert llm_client.Path(LLMClient(provider=provider)._backend) == exe

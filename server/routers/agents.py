@@ -11,11 +11,12 @@ from sqlmodel import Session, col, select
 
 from .. import events, jobs
 from ..agents import runtime
+from ..agents.context import DEFAULT_TASK
 from ..db import get_session
-from ..llm import resolve
+from ..llm import LLMError, resolve
 from ..models import Agent, Chapter, Message, Project, Run, Thread
 from ..providers_guard import check_provider
-from ..services import access
+from ..services import access, provider_capabilities
 from ..services.review_policy import Grants
 from ..services.revisions import WriteGuard, guard
 
@@ -145,13 +146,25 @@ def run_out(r: Run, *, protected: bool = False) -> RunOut:
                   retryable=r.status == "failed" and jobs.can_retry(r), resume_count=r.resume_count)
 
 
+def _check_text(provider: str, model: str) -> None:
+    if provider:
+        try:
+            provider_capabilities.validate(provider, model or "")
+        except LLMError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
 def _model_line(s: Session, a: Agent) -> tuple[str, str]:
-    """(label, effective provider). Honours agent override, then role default, then studio default."""
-    route = resolve(s, a)
+    """The role's usual task. A specific run can use a different task default."""
+    try:
+        route = resolve(s, a, task=DEFAULT_TASK.get(a.role, "chat"))
+    except LLMError:
+        return "Task connection unavailable", ""
     if a.provider or a.model:
         return " · ".join(x for x in [a.provider, a.model] if x), (route.provider if route else a.provider)
     if route:
-        return "Studio default · " + " · ".join(x for x in [route.provider, route.model] if x), route.provider
+        label = {"task": "Task default", "role": "Role default"}.get(route.source, "Studio default")
+        return label + " · " + " · ".join(x for x in [route.provider, route.model] if x), route.provider
     return "Studio default", ""
 
 
@@ -199,6 +212,7 @@ def create_agent(pid: str, body: AgentIn, s: Session = Depends(get_session)):
     runtime.ensure_cast(s, pid)
     data = body.model_dump()
     data["provider"] = check_provider(data.get("provider") or "")
+    _check_text(data["provider"], data["model"])
     a = Agent(project_id=pid, **data)
     s.add(a)
     s.commit()
@@ -216,6 +230,8 @@ def update_agent(pid: str, aid: str, body: AgentPatch, s: Session = Depends(get_
         patch["grants"] = {**a.grants, **body.grants.model_dump(exclude_unset=True)}
     if "provider" in patch and patch["provider"] is not None:
         patch["provider"] = check_provider(patch["provider"])
+    if "provider" in patch or "model" in patch:
+        _check_text(patch.get("provider", a.provider), patch.get("model", a.model))
     if patch.get("enabled") is False:
         access.retire(s, pid, aid)
     for k, v in patch.items():

@@ -77,6 +77,13 @@ class MemoryKeyStore:
 store = MemoryKeyStore()
 
 
+def credential_source(provider: str, stored: str = "") -> str:
+    """Describe saved credentials without suggesting the provider accepted them."""
+    if store.has(provider):
+        return "session"
+    return "stored" if stored else "none_saved"
+
+
 def resolve_key(provider: str, stored: str = "") -> str:
     """The key to call a provider with: the memory-only key if one was sent, else the stored key."""
     return store.get(provider) or stored

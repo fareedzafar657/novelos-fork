@@ -30,6 +30,7 @@ from .. import events, jobs, llm
 from ..db import engine, session_scope
 from ..models import Memory, Project, ResearchSource, ResearchTask
 from ..models.base import now
+from ..services import provider_capabilities
 from . import browser
 from . import search as search_mod
 
@@ -98,9 +99,14 @@ def parse_json(text: str, want: type = list):
 
 
 def _ask(system: str, user: str, max_tokens: int = 1500) -> str:
-    with Session(engine()) as s:
-        text, _route, _model = llm.complete(s, system, user, max_tokens=max_tokens)
-    return text or ""
+    # Page readers run on a second pool that does not inherit the parent job's context.
+    token = provider_capabilities.active_task.set("research")
+    try:
+        with Session(engine()) as s:
+            text, _route, _model = llm.complete(s, system, user, max_tokens=max_tokens)
+        return text or ""
+    finally:
+        provider_capabilities.active_task.reset(token)
 
 
 def _update(task_id: str, project_id: str, **fields) -> None:
