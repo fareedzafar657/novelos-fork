@@ -520,10 +520,15 @@ def all_findings(session: Session, project_id: str, as_of: int | None = None) ->
         last = max(g.chapter_a, g.chapter_b)
         if last > cur:
             continue
+        # Evidence from an earlier run is historical once either quoted passage has changed.
+        if not g.spans or any(not any(c.number == span.get("chapter") and span.get("quote")
+                                      and span["quote"] in c.text for c in in_scope) for span in g.spans):
+            continue
         out.append(_finding(g.key, g.severity, g.kind, g.message, chapter=last, entity=None,
                             fix={"type": "chapter", "chapter": last},
                             suggestion="Check the quoted passages; fix one of them or mark the change intentional.",
                             spans=list(g.spans or [])))
+        out[-1]["origin"] = "stored_evidence"
 
     # Chapter status vs text --------------------------------------------------
     for c in chapters:

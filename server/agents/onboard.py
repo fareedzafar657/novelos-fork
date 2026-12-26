@@ -1,5 +1,5 @@
 """First-run import: one tracked job that writes the chapters, proposes Codex entries and
-records memory facts for every chapter.
+optionally records memory facts with the author's permission.
 
     run = onboard.start(book, filename, title=..., author=..., genre=...)
 
@@ -112,6 +112,7 @@ def _facts(project_id: str, agent_id: str | None, run_id: str, errors: list[str]
                 raw, _route, _model = llm.complete(
                     s, "You extract canon facts from fiction. Reply only with a bulleted list.",
                     f"{FACTS_SPEC}\n\n{text[:MAX_FACT_PROSE]}", agent=agent)
+                jobs.check(run_id)
                 facts = _bullets(raw)[:5]
                 for f in facts:
                     mem.remember(s, project_id, "fact", f, chapter=number, source=f"import:chapter:{number}",
@@ -121,7 +122,7 @@ def _facts(project_id: str, agent_id: str | None, run_id: str, errors: list[str]
         except jobs.Cancelled:
             raise
         except Exception as e:
-            errors.append(f"Facts for chapter {number}: {type(e).__name__}: {e}")
+            errors.append(f"Facts for chapter {number}: {type(e).__name__}")
             jobs.checkpoint(run_id, {"facts_done": i, "errors": list(errors)})
     _progress(project_id, run_id, "facts", len(chapters), len(chapters), errors)
     return stored
@@ -176,13 +177,13 @@ def _work(project_id: str, book: ParsedBook, filename: str, agent_id: str | None
             except jobs.Cancelled:
                 raise
             except Exception as e:
-                errors.append(f"Codex extraction: {type(e).__name__}: {e}")
+                errors.append(f"Codex extraction: {type(e).__name__}")
             jobs.checkpoint(run_id, {"codex": proposals, "errors": list(errors)})
         _progress(project_id, run_id, "codex", 1, 1, errors)
         jobs.check(run_id)
 
         facts = _facts(project_id, agent_id, run_id, errors, int(ck.get("facts_done", 0)),
-                       int(ck.get("facts_stored", 0)))
+                       int(ck.get("facts_stored", 0))) if ck.get("allow_facts") is True else 0
         return {"chapters": written, "words": book.words, "proposals": proposals, "facts": facts,
                 "errors": errors}
     return fn
@@ -197,13 +198,13 @@ def _rebuild(run: Run) -> Callable[[str], dict]:
 jobs.register("import", _rebuild, lambda r: "book" in (r.checkpoint or {}) and "detected_by" in (r.input or {}))
 
 
-def start(project_id: str, book: ParsedBook, filename: str) -> Run:
+def start(project_id: str, book: ParsedBook, filename: str, *, allow_facts: bool = False) -> Run:
     with Session(engine()) as s:
         agent = extract.architect(s, project_id)
         agent_id = agent.id if agent else None
     fn = _work(project_id, book, filename, agent_id)
     inp = {"filename": filename, "chapters": len(book.chapters), "detected_by": book.detected_by}
-    ck = {"book": _book_dict(book), "filename": filename}
+    ck = {"allow_facts": allow_facts, "book": _book_dict(book), "filename": filename}
     if not SYNC:
         return jobs.submit(project_id, "import", fn, agent_id=agent_id, input=inp, checkpoint=ck)
     with Session(engine()) as s:

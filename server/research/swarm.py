@@ -222,9 +222,11 @@ def run_task(task_id: str) -> dict:
         return _pipeline(task_id, pid, question, chapter, context)
     except Cancelled:
         return {"cancelled": True}
-    except Exception as e:
+    except Exception as exc:
+        # Only a known, actionable setup error is safe to put in a progress event.
+        reason = "Research failed: no model configured" if str(exc) == "no model configured" else "Research failed"
         with suppress(Cancelled):
-            _update(task_id, pid, status="failed", progress=f"Failed: {e}"[:300], finished_at=now())
+            _update(task_id, pid, status="failed", progress=reason, finished_at=now())
         raise
     finally:
         _active.pop(task_id, None)
@@ -233,7 +235,7 @@ def run_task(task_id: str) -> dict:
 def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, context: str) -> dict:
     _update(task_id, pid, status="browsing", progress="Planning the search")
     subs = plan(question, context)
-    _update(task_id, pid, progress=f"Searching {len(subs)} angles: " + "; ".join(subs)[:220])
+    _update(task_id, pid, progress=f"Searching {len(subs)} angles")
 
     workers = min(MAX_WORKERS, len(subs))
     _active[task_id] = workers
@@ -269,7 +271,7 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
         with counter_lock:
             counter["n"] += 1
             n = counter["n"]
-        _update(task_id, pid, progress=f"Reading {domain(url)}, {n} of {total} pages")
+        _update(task_id, pid, progress=f"Reading page {n} of {total}")
         try:
             page = browser.fetch(url)
         except browser.FetchError:

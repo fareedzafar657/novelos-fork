@@ -56,3 +56,14 @@ test("a finished import with no errors opens the book", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Import 1 chapter/ }));
   await waitFor(() => expect(transferApi.importRun).toHaveBeenCalled());
 });
+
+test("saving inferred facts needs an explicit choice on the import preview", async () => {
+  const { container } = renderWith({ id: "r1", status: "running", output: {} });
+  const file = new File(["x"], "book.txt", { type: "text/plain" });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const consent = await screen.findByRole("checkbox", { name: /Save AI-inferred story facts/ });
+  expect(consent).not.toBeChecked();
+  fireEvent.click(consent);
+  fireEvent.click(screen.getByRole("button", { name: /Import 1 chapter/ }));
+  await waitFor(() => expect(transferApi.startImport).toHaveBeenCalledWith(file, { title: "Book", allowFacts: true }));
+});

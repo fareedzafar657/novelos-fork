@@ -5,7 +5,11 @@ export type Autonomy = "ask" | "autopilot";
 export type AgentRole = "architect" | "scribe" | "editor" | "guardian" | "curator" | "researcher" | "custom" | string;
 export type Task = "plan" | "draft" | "revise" | "edit" | "check" | "voice" | "chat";
 
+export type ReviewMode = "feedback" | "propose" | "auto";
+export type ReviewGrants = Partial<Record<"draft" | "edit" | "revise" | "handoff" | "draft_facts", ReviewMode | null>>;
+
 export interface Agent {
+  grants?: ReviewGrants;
   id: string;
   role: AgentRole;
   name: string;
@@ -80,6 +84,7 @@ export const MEMORY_KINDS: MemoryKind[] = ["fact", "decision", "preference", "st
 export interface RoomChapter { id?: string; revision?: number; number: number; title: string; status: string; assigned_agent_id: string | null }
 
 export interface Stage {
+  review?: string | null;
   task: Task; agent_id: string | null; agent_name: string; role: string;
   status: Run["status"] | "idle"; run_id: string | null; error: string; retryable: boolean;
 }

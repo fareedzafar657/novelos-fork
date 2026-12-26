@@ -51,7 +51,7 @@ def run_of(client, pid, rid):
 
 def test_start_writes_chapters_proposals_and_facts_in_one_job(client, monkeypatch):
     fake_llm(monkeypatch)
-    r = upload(client, title="The Abbey")
+    r = upload(client, title="The Abbey", allow_facts=True)
     assert r.status_code == 202, r.text
     body = r.json()
     pid = body["project"]["id"]
@@ -70,9 +70,18 @@ def test_start_writes_chapters_proposals_and_facts_in_one_job(client, monkeypatc
     assert client.get(f"/api/projects/{pid}/codex/proposals").json()
 
 
+def test_import_requires_explicit_permission_to_save_inferred_facts(client, monkeypatch):
+    fake_llm(monkeypatch)
+    result = upload(client).json()
+    run = run_of(client, result["project"]["id"], result["run_id"])
+    assert run["status"] == "done" and run["output"]["facts"] == 0
+    with Session(engine()) as s:
+        assert not s.exec(select(Memory).where(Memory.kind == "fact")).all()
+
+
 def test_a_failing_model_keeps_the_import(client, monkeypatch):
     fake_llm(monkeypatch, fail=True)
-    r = upload(client)
+    r = upload(client, allow_facts=True)
     pid, rid = r.json()["project"]["id"], r.json()["run_id"]
     run = run_of(client, pid, rid)
     assert run["status"] == "done"

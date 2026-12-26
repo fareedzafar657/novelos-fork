@@ -27,7 +27,6 @@ def _seed(conn):
     with Session(conn) as session:
         session.add(Project(id="book", title="Winter", bible={"names": ["雪", "Mira"]}))
         session.flush()
-        session.add(Agent(id="author", project_id="book", role="scribe", name="Wren"))
         session.add(BetaRound(id="round", project_id="book", name="Preview", chapters=[1]))
         session.flush()
         # Seed the actual historical schema, before revision and rich history columns.
@@ -35,6 +34,7 @@ def _seed(conn):
             table = sa.Table(row.__tablename__, sa.MetaData(), autoload_with=conn, resolve_fks=False)
             session.execute(table.insert().values(**row.model_dump(include=set(table.c.keys()))))
 
+        insert_existing(Agent(id="author", project_id="book", role="scribe", name="Wren"))
         insert_existing(Chapter(id="first", project_id="book", number=1, assigned_agent_id="author",
                             text="Mira saw 雪.", doc={"type": "doc", "content": []},
                             updated_at=datetime(2025, 12, 1, 19, 10, 2)))
@@ -140,7 +140,7 @@ def test_populated_upgrade_rollback_and_retry(isolated_database):
                                                     Chapter.assigned_agent_id).where(Chapter.id == "first")).one()
                 assert chapter.text == "Mira saw 雪." and chapter.doc == {"type": "doc", "content": []}
                 assert chapter.updated_at == datetime(2025, 12, 1, 19, 10, 2)
-                assert session.get(Agent, chapter.assigned_agent_id).name == "Wren"
+                assert session.scalar(sa.select(Agent.name).where(Agent.id == chapter.assigned_agent_id)) == "Wren"
                 assert session.scalar(sa.select(ChapterVersion.text)) == "Early frost."
                 assert session.get(Project, "book").bible["names"] == ["雪", "Mira"]
                 assert session.scalar(sa.select(Connection.api_key)) == "private-key"

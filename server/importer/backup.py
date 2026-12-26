@@ -168,7 +168,7 @@ EPHEMERAL_REFS = {("message", "run_id"), ("suggestion", "run_id"), ("guardianfin
 MEDIA_SHA = re.compile(r"^[0-9a-f]{64}$")
 AUDIO_SUFFIX = ".mp3"
 # Strings that hold a row id after a prefix: "message:<id>", "agent:<id>", ...
-_PREFIXED_ID = re.compile(r"^(message|research|codex|beta|retcon|agent):([^\s:]+)$")
+_PREFIXED_ID = re.compile(r"^(message|research|codex|beta|retcon|agent|exemption):([^\s:]+)$")
 _HEX_ID = re.compile(r"[0-9a-f]{16}")
 # Zip-bomb and runaway-import limits. Sizes are checked against ZipInfo.file_size for an
 # early refusal, then enforced on the bytes actually inflated, since headers can lie.
@@ -314,7 +314,12 @@ def _remap_row(model: type[SQLModel], r: dict, old_pid: str, idmap: dict[str, st
         else:
             return None  # a required reference points at nothing in this backup: drop the row
 
-    if tname == "memory":
+    if tname == "agent":
+        # Legacy cast settings round-trip. Never import explicit automatic grants.
+        grants = out.get("grants") or {}
+        out["grants"] = {k: v if v == "feedback" else "propose" for k, v in grants.items()
+                         if k in {"draft", "edit", "revise", "handoff", "draft_facts"} and v is not None}
+    elif tname == "memory":
         if out.get("source"):
             out["source"] = _remap_text(out["source"], idmap)
         sup = out.get("superseded_by")

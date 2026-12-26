@@ -18,6 +18,7 @@ from .. import events, jobs, llm
 from ..db import engine, session_scope
 from ..models import Agent, Chapter, Run
 from ..models.suggest_extra import Suggestion
+from ..services import review_policy
 from ..services.revisions import claim
 from . import context
 
@@ -109,6 +110,8 @@ def _work(project_id: str, chapter: int, agent_id: str, focus: str) -> Callable[
                 run.tokens_out = usage.get("output") or context.est_tokens(raw)
                 s.add(run)
             jobs.check(run_id)
+            if review_policy.current(s, agent, "edit") == "feedback":
+                return {"suggestions": 0, "feedback": [d.get("reason") for d in validate(parse(raw), original)]}
             if (run and (run.input or {}).get("chapter_id", ch.id) != ch.id) or not claim(
                 s, ch, revision=revision, number=chapter, expected_text=original, snapshot=True
             ):

@@ -16,6 +16,7 @@ from ..llm import resolve
 from ..models import Agent, Chapter, Message, Project, Run, Thread
 from ..providers_guard import check_provider
 from ..services import access
+from ..services.review_policy import Grants
 from ..services.revisions import WriteGuard, guard
 
 router = APIRouter(tags=["agents"])
@@ -34,6 +35,7 @@ class AgentIn(BaseModel):
     temperature: float = 0.7
     use_voice_dna: bool = True
     autonomy: Autonomy = "ask"
+    grants: Grants = Grants()
     enabled: bool = True
 
 
@@ -45,6 +47,7 @@ class AgentPatch(BaseModel):
     temperature: float | None = None
     use_voice_dna: bool | None = None
     autonomy: Autonomy | None = None
+    grants: Grants | None = None
     enabled: bool | None = None
 
 
@@ -59,6 +62,7 @@ class AgentOut(BaseModel):
     route_provider: str = ""  # effective provider, for the brand icon
     temperature: float
     use_voice_dna: bool
+    grants: Grants
     autonomy: str
     enabled: bool
     status: str  # idle | writing | objection
@@ -175,7 +179,7 @@ def _outs(s: Session, pid: str, agents: list[Agent]) -> list[AgentOut]:
         status = "writing" if a.id in busy else "objection" if a.id in objecting else "idle"
         out.append(AgentOut(id=a.id, role=a.role, name=a.name, brief=a.brief, provider=a.provider, model=a.model,
                             model_line=line_cache[key][0], route_provider=line_cache[key][1], temperature=a.temperature, use_voice_dna=a.use_voice_dna,
-                            autonomy=a.autonomy, enabled=a.enabled, status=status, chapters=chapters.get(a.id, [])))
+                            grants=Grants.model_validate(a.grants), autonomy=a.autonomy, enabled=a.enabled, status=status, chapters=chapters.get(a.id, [])))
     return out
 
 
@@ -206,6 +210,10 @@ def create_agent(pid: str, body: AgentIn, s: Session = Depends(get_session)):
 def update_agent(pid: str, aid: str, body: AgentPatch, s: Session = Depends(get_session)):
     a = _agent(s, pid, aid)
     patch = body.model_dump(exclude_unset=True)
+    if "grants" in patch and body.grants is None:
+        raise HTTPException(422, "Specify the permissions to update.")
+    if body.grants is not None:
+        patch["grants"] = {**a.grants, **body.grants.model_dump(exclude_unset=True)}
     if "provider" in patch and patch["provider"] is not None:
         patch["provider"] = check_provider(patch["provider"])
     if patch.get("enabled") is False:
@@ -370,6 +378,9 @@ def chapter_status(pid: str, n: int, s: Session = Depends(get_session)):
         a = (agents.get(r.agent_id) if r and r.agent_id else None) or runtime.pick_agent(s, pid, task, n)
         stages.append({"task": task, "agent_id": a.id if a else None, "agent_name": a.name if a else "",
                        "role": a.role if a else "", "status": r.status if r else "idle",
+                       "review": (r.output or {}).get("status", "INCOMPLETE") if (
+                           task == "check" and r and not protected and r.status in ("done", "failed", "cancelled")
+                       ) else None,
                        "run_id": r.id if r else None, "error": r.error if r and not protected else "",
                        "retryable": bool(not protected and r and r.status == "failed" and jobs.can_retry(r))})
     t = runtime.chapter_thread(s, pid, n)

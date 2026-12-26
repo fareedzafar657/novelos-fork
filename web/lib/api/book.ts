@@ -107,6 +107,8 @@ export interface PlotThread {
 export type Severity = "critical" | "warning" | "info";
 
 export interface Finding {
+  review_token?: string;
+  as_of?: number | null;
   key: string;
   severity: Severity;
   kind: string;
@@ -172,7 +174,7 @@ export const bookApi = {
   continuity: (id: string, chapter?: number) =>
     api.get<ContinuityReport>(`${P(id)}/continuity${chapter ? `?chapter=${chapter}` : ""}`),
   exempt: (id: string, f: Finding, reason = "") =>
-    api.post(`${P(id)}/continuity/exemptions`, { key: f.key, message: f.message, reason }),
+    api.post(`${P(id)}/continuity/exemptions`, { key: f.key, message: f.message, reason, review_token: f.review_token, as_of: f.as_of }),
   unexempt: (id: string, key: string) => api.del(`${P(id)}/continuity/exemptions/${encodeURIComponent(key)}`),
   exemptions: (id: string) => api.get<Exemption[]>(`${P(id)}/continuity/exemptions`),
 };

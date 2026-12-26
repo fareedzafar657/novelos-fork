@@ -114,6 +114,7 @@ def test_draft_goes_beat_by_beat_with_budgets_and_records_the_check(client, proj
         {"text": "The river drops and the gate sticks", "words": 300},
     ])
     set_candidates(pid, 1)  # one candidate per beat: the plain outline path
+    client.patch(f"/api/projects/{pid}/agents/{scribe(pid)}", json={"grants": {"draft_facts": "auto"}})
     log = []
     stub(monkeypatch, log)
     run = runtime.run_task(pid, scribe(pid), "draft", 1)

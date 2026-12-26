@@ -15,7 +15,7 @@ import re
 
 from sqlmodel import Session, select
 
-from .. import llm
+from .. import jobs, llm
 from ..db import session_scope
 from ..models import Memory
 from . import memory as mem
@@ -74,7 +74,11 @@ def reflect_chapter(s: Session, project_id: str, chapter: int, run_id: str | Non
             + f"Text:\n{ch.text[-8000:]}")
     agent = runtime.pick_agent(s, project_id, "plan")
     text, _route, _model = llm.complete(s, PROMPT, user, agent=agent)
+    if run_id:
+        jobs.check(run_id)
     parsed = parse_reflections(text)
+    if not parsed:
+        return {"reflections": [], "skipped": "No valid reflections"}
 
     # A re-accepted chapter replaces its earlier reflections (closed, not deleted).
     src = f"reflection:chapter:{chapter}"
@@ -82,7 +86,6 @@ def reflect_chapter(s: Session, project_id: str, chapter: int, run_id: str | Non
                                            Memory.source == src, Memory.valid_to_chapter == None)).all():  # noqa: E711
         old.valid_to_chapter = chapter
         s.add(old)
-    s.commit()
     saved = []
     for importance, body in parsed:
         m = mem.remember(s, project_id, "reflection", body, chapter=chapter, source=src, importance=importance,

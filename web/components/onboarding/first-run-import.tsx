@@ -34,16 +34,17 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
   const toast = useToast();
   const [file, setFile] = useState<File | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
+  const [allowFacts, setAllowFacts] = useState(false);
   const [title, setTitle] = useState("");
   const [job, setJob] = useState<{ projectId: string; runId: string } | null>(null);
 
   const preview = useMutation({
     mutationFn: (f: File) => transferApi.preview(f),
-    onSuccess: (r) => { setReport(r); setTitle(r.title); },
+    onSuccess: (r) => { setAllowFacts(false); setReport(r); setTitle(r.title); },
     onError: (e) => { setFile(null); toast(String(e instanceof Error ? e.message : e), "error"); },
   });
   const start = useMutation({
-    mutationFn: () => transferApi.startImport(file!, { title: title.trim() }),
+    mutationFn: () => transferApi.startImport(file!, { title: title.trim(), allowFacts }),
     onSuccess: (r) => setJob({ projectId: r.project.id, runId: r.run_id }),
     onError: (e) => toast(String(e instanceof Error ? e.message : e), "error"),
   });
@@ -51,7 +52,7 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
   const retry = useMutation({
     mutationFn: async () => {
       if (job) await projectsApi.remove(job.projectId);
-      return transferApi.startImport(file!, { title: title.trim() });
+      return transferApi.startImport(file!, { title: title.trim(), allowFacts });
     },
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: qk.projects });
@@ -168,6 +169,10 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
         <p className="mt-3 flex items-center gap-2 text-[12px] text-muted">
           <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />{fmt(report.words)} words
         </p>
+        <label className="mt-4 flex items-center gap-2 text-sm text-body">
+          <input type="checkbox" checked={allowFacts} onChange={e => setAllowFacts(e.target.checked)} />
+          Save AI-inferred story facts to memory for this import
+        </label>
         <div className="mt-6 flex flex-wrap gap-2">
           <Button onClick={() => start.mutate()} disabled={!n || start.isPending}>
             {start.isPending ? "Starting…" : `Import ${n} chapter${n === 1 ? "" : "s"}`}
@@ -183,7 +188,7 @@ export function FirstRunImport({ onSample, sampling }: { onSample: () => void; s
       <p className="font-display text-[22px] font-bold tracking-[-0.02em] text-ink">Start with your manuscript</p>
       <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-body">
         Drop a Word, Markdown, text or EPUB file. Novel OS splits it into chapters, proposes Codex entries for
-        the people and places it finds, and records facts per chapter. You see the split before anything is saved.
+        the people and places it finds, and can record facts per chapter. You see the split before anything is saved.
       </p>
       <div className="mt-6">
         <DropZone accept={IMPORT_ACCEPT} busy={preview.isPending} onFile={choose}

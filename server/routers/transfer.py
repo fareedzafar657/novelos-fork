@@ -66,11 +66,11 @@ async def import_manuscript(file: UploadFile = File(...), title: str | None = Fo
 
 
 @router.post("/projects/import/start", status_code=202)
-async def start_import(file: UploadFile = File(...), title: str | None = Form(None),
+async def start_import(file: UploadFile = File(...), allow_facts: bool = Form(False), title: str | None = Form(None),
                        author: str | None = Form(None), genre: str | None = Form(None),
                        session: Session = Depends(get_session)):
     """First-run import: creates the book and starts one tracked job that writes the chapters,
-    runs Codex extraction and records memory facts. Poll the run for progress."""
+    runs Codex extraction and optionally records memory facts. Poll the run for progress."""
     book = await _parse(file)
     p = Project(title=(title or "").strip() or book.title, author=(author or "").strip(),
                 genre=(genre or "").strip(), status="importing")
@@ -78,7 +78,7 @@ async def start_import(file: UploadFile = File(...), title: str | None = Form(No
     session.commit()
     session.refresh(p)
     try:
-        run = onboard.start(p.id, book, file.filename or "")
+        run = onboard.start(p.id, book, file.filename or "", allow_facts=allow_facts)
     except Exception:
         onboard.abandon_import(p.id)  # never leave the new book stuck in "importing"
         raise

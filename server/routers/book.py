@@ -577,6 +577,8 @@ def delete_thread(project_id: str, thread_id: str, session: Session = Depends(ge
 class ExemptionIn(BaseModel):
     key: str
     reason: str = ""
+    review_token: str | None = None
+    as_of: int | None = None
     message: str = ""  # the finding's text, so the decision memory reads well
 
 
@@ -587,12 +589,20 @@ class ExemptionOut(BaseModel):
     created_at: str
 
 
+def _review_token(pid: str, revision: int | None, chapter: int | None, finding: dict) -> str:
+    return receipt("review", pid, {"policy_revision": revision, "chapter": chapter, "finding": finding})
+
+
 @router.get(P + "/continuity")
 def get_continuity(project_id: str, chapter: int | None = Query(None), session: Session = Depends(get_session)):
     get_project(session, project_id)
     findings = continuity_findings(session, project_id, chapter)
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("critical", "warning", "info")}
-    return {"findings": findings, "counts": counts}
+    policy = access.policy(session, project_id)
+    for f in findings:
+        token = _review_token(project_id, policy.revision if policy else None, chapter, f)
+        f.update(review_token=token, as_of=chapter)
+    return {"findings": findings, "counts": counts, "coverage": {"deterministic": "complete", "model": "not_run"}}
 
 
 @router.get(P + "/continuity/exemptions", response_model=list[ExemptionOut])
@@ -606,19 +616,34 @@ def list_exemptions(project_id: str, session: Session = Depends(get_session)):
 @router.post(P + "/continuity/exemptions", response_model=ExemptionOut, status_code=201)
 def create_exemption(project_id: str, body: ExemptionIn, session: Session = Depends(get_session)):
     get_project(session, project_id)
+    # Serialize repeat approvals even when two tabs submit the same finding.
+    session.exec(select(Project).where(Project.id == project_id).with_for_update()).one()
+    policy = access.policy(session, project_id)
+    if policy:
+        access.lock(session, policy, policy.revision)
     existing = session.exec(select(ContinuityExemption).where(
         ContinuityExemption.project_id == project_id, ContinuityExemption.finding_key == body.key)).first()
     if existing:
         x = existing
     else:
+        if policy or body.review_token:
+            current = next((f for f in continuity_findings(session, project_id, body.as_of)
+                            if f["key"] == body.key), None)
+            if not current or body.review_token != _review_token(
+                project_id, policy.revision if policy else None, body.as_of, current
+            ):
+                raise HTTPException(409, "Review the current finding before marking it intentional.")
+            body.message = current["message"]
         x = ContinuityExemption(project_id=project_id, finding_key=body.key, reason=body.reason)
+        if policy:
+            access.record(session, policy, "review.intentional", policy.owner, ["exemption:" + x.id])
         session.add(x)
         what = body.message or body.key
         content = f"The author ruled this intentional, not a continuity error: {what}"
         if body.reason:
             content += f" Reason: {body.reason}"
         session.add(Memory(project_id=project_id, agent_id=None, kind="decision", content=content,
-                           source="author", importance=0.8))
+                           source="exemption:" + x.id, importance=0.8))
         session.commit()
         session.refresh(x)
         events.publish(project_id, "memory.created", {"kind": "decision"})
@@ -632,9 +657,18 @@ def delete_exemption(project_id: str, key: str, session: Session = Depends(get_s
         ContinuityExemption.project_id == project_id, ContinuityExemption.finding_key == key)).all()
     if not rows:
         raise HTTPException(404, "Exemption not found")
+    policy = access.policy(session, project_id)
+    if policy:
+        access.lock(session, policy, policy.revision, advance=True)
+        access.record(session, policy, "review.revoke", policy.owner, ["exemption:" + x.id for x in rows])
     for x in rows:
+        for m in session.exec(select(Memory).where(
+            Memory.project_id == project_id, Memory.kind == "decision", Memory.source == "exemption:" + x.id
+        )).all():
+            session.delete(m)
         session.delete(x)
     session.commit()
+    events.publish(project_id, "memory.deleted", {"kind": "decision"})
     events.publish(project_id, "codex.updated", {"exemption": key, "deleted": True})
 
 

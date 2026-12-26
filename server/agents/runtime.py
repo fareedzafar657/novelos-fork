@@ -33,7 +33,7 @@ from ..models import (
     Thread,
 )
 from ..models.base import now
-from ..services import access
+from ..services import access, review_policy
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import claim
@@ -254,11 +254,12 @@ def _task_fn(project_id: str, agent_id: str, task: str, chapter: int | None, pay
 
 def run_task(project_id: str, agent_id: str, task: str, chapter: int | None = None, instruction: str = "", *,
              thread_id: str | None = None, hops: int = 0, pipeline: list | None = None,
-             pipeline_index: int = 0, pipeline_total: int = 0, target_base: tuple[str, int] | None = None) -> Run:
+             pipeline_index: int = 0, pipeline_total: int = 0, proposal_only: bool = False,
+             target_base: tuple[str, int] | None = None) -> Run:
     if task not in TASKS:
         raise ValueError(f"Unknown task {task}")
     payload = {"instruction": instruction, "thread_id": thread_id, "hops": hops, "pipeline": list(pipeline or []),
-               "pipeline_index": pipeline_index, "pipeline_total": pipeline_total}
+               "pipeline_index": pipeline_index, "pipeline_total": pipeline_total, "proposal_only": proposal_only}
     if target_base:
         payload.update(chapter_id=target_base[0], revision=target_base[1])
     elif chapter is not None and task in {"plan", "draft", "edit", "revise"}:
@@ -383,22 +384,27 @@ def _commit_draft(s: Session, run_id: str, ch: Chapter, prose: str, agent: Agent
                                      note=f"beat {i + 1} alternate {k + 1} of draft {draft_v.id}",
                                      draft_id=draft_v.id))
     jobs.check(run_id)
-    applied = claim(s, ch, number=number or ch.number, revision=ch.revision if revision is None else revision,
+    mode = review_policy.current(s, agent, "draft")
+    fact_mode = review_policy.current(s, agent, "draft_facts")
+    if mode == "feedback":
+        raise ValueError("Draft permission changed.")
+    applied = mode == "auto" and claim(s, ch, number=number or ch.number, revision=ch.revision if revision is None else revision,
                     expected_text=expected)
     if applied:
         ch.text, ch.word_count, ch.status, ch.doc = prose, len(prose.split()), "drafted", {}
         if before_v is not None:  # the replaced text is kept; on a conflict it was never replaced
             s.add(before_v)
-        for f in facts:
+        for f in facts if fact_mode == "auto" else []:
             mem.remember(s, ch.project_id, "fact", f, chapter=ch.number, source=f"chapter:{ch.number}",
                          importance=0.6, commit=False)
     else:
-        draft_v.note = CONFLICT_NOTE
+        draft_v.note = CONFLICT_NOTE if mode == "auto" else "Awaiting author approval"
     run = s.get(Run, run_id)
     if run is not None:
         ck = dict(run.checkpoint or {})
         draft_ck = dict(ck.get("draft") or {})
-        draft_ck["finished"] = {"version_id": draft_v.id, "facts": facts if applied else [], "applied": applied}
+        draft_ck["finished"] = {"version_id": draft_v.id, "facts": facts if applied else [],
+                                "fact_mode": fact_mode, "applied": applied}
         run.checkpoint = {**ck, "draft": draft_ck}
         s.add(run)
     s.commit()
@@ -505,7 +511,7 @@ def _visible(text: str) -> str:
 def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str, chapter: int | None,
              payload: dict, followups: list) -> dict:
     agent = s.get(Agent, agent_id)
-    if not agent:
+    if not agent or agent.project_id != project_id or not agent.enabled:
         raise ValueError("Agent not found")
     instruction = payload.get("instruction") or ""
     hops = int(payload.get("hops") or 0)
@@ -531,6 +537,14 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
         if not thread_id:
             return None
         return post(s, project_id, thread_id, me, body, run_id=run_id, **kw)
+
+    pack: ctx.ContextPack | None
+    if task in ("draft", "edit", "revise") and review_policy.current(s, agent, task) == "feedback":
+        pack = ctx.build(s, project_id, agent, task, chapter, instruction,
+                         task_spec="Feedback only. Give editorial observations without rewriting the chapter.")
+        feedback = _complete(s, run_id, agent, pack.system, pack.user)
+        say(feedback, intent="result")
+        return {"feedback": feedback, "applied": False, "context": pack.meta()}
 
     if task == "chat":
         pack = ctx.build(s, project_id, agent, task, chapter, instruction,
@@ -676,8 +690,11 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
             prose = _clean_prose(raw)
             _checkpoint(s, run_id, "draft", {"raw": raw, "base": draft_base})
         if finished is None:
-            facts = mem.facts_from_scribe(raw)
-            if not facts and prose:
+            if not prose.strip():
+                raise ValueError("Incomplete draft. The chapter was left unchanged.")
+            collect = review_policy.current(s, agent, "draft_facts") != "feedback"
+            facts = mem.facts_from_scribe(raw) if collect else []
+            if not facts and collect:
                 facts = _bullets(_complete(s, run_id, agent,
                                            "You extract canon facts from fiction. Reply only with a bulleted list.",
                                            "List up to 5 new, specific story facts established in this chapter, "
@@ -689,12 +706,19 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
             version_id, applied = finished.get("version_id"), finished.get("applied", True)
             facts = list(finished.get("facts") or [])
         if applied:
-            say(f"Drafted chapter {chapter}: {len(prose.split())} words. Logged {len(facts)} new facts.",
-                intent="result")
+            finish = (_saved(s, run_id, "draft") or {}).get("finished", {})
+            fact_mode = finish.get("fact_mode", "feedback")
+            say(f"Drafted chapter {chapter}: {len(prose.split())} words.", intent="result")
+            if facts and fact_mode == "propose":
+                say("Proposed story facts:\n" + "\n".join(f"- {f}" for f in facts), intent="proposal",
+                    actions=[{"label": "Save facts", "action": "save_facts", "facts": facts,
+                              "chapter_id": ch.id, "expected_revision": base_revision + 1},
+                             {"label": "Dismiss", "action": "dismiss"}])
+            if fact_mode != "auto":
+                facts = []
         else:
             facts = []
-            say(f"Drafted chapter {chapter}, but the chapter changed while I was writing, so I did not overwrite "
-                f"it. My draft ({len(prose.split())} words) is saved as a proposal.", intent="proposal",
+            say(f"Draft for chapter {chapter} saved as a proposal ({len(prose.split())} words).", intent="proposal",
                 actions=[{"label": "Accept", "action": "accept", "expected_revision": base_revision,
                           "version_id": version_id},
                          {"label": "Reject", "action": "reject", "version_id": version_id}])
@@ -720,21 +744,32 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
             pack = ctx.build(s, project_id, agent, task, chapter, instruction, task_spec=spec)
             raw = _complete(s, run_id, agent, pack.system, pack.user)
             m = re.search(r"\[REVISED_CHAPTER\](.*?)\[/REVISED_CHAPTER\]", raw, re.S)
-            revised = _clean_prose(m.group(1) if m else raw)
+            if not m or raw.count("[REVISED_CHAPTER]") != 1 or raw.count("[/REVISED_CHAPTER]") != 1:
+                raise ValueError("Incomplete edit. The chapter was left unchanged.")
+            revised = _clean_prose(m.group(1))
+            if not revised:
+                raise ValueError("Empty edit. The chapter was left unchanged.")
+            if review_policy.current(s, agent, task) == "feedback":
+                return {"applied": False, "skipped": "Permission changed"}
             upd = mem.parse_block_fields(raw, "EDITOR_STATE_UPDATE")
             summary = "; ".join(upd.get("Improvements_Made", [])[:4])
             run = s.get(Run, run_id)
             v = _version(s, ch, "revision" if task == "revise" else "edit", revised, agent, run.model if run else "",
                          note=summary, run=run)
         jobs.check(run_id)
-        applied = agent.autonomy == "autopilot" and _set_text(
+        mode = review_policy.current(s, agent, task)
+        if mode == "feedback":
+            return {"applied": False, "skipped": "Permission changed"}
+        if payload.get("proposal_only"):
+            mode = "propose"
+        applied = mode == "auto" and _set_text(
             s, ch, revised, status="revising", expected=base_text, revision=base_revision, number=chapter, run=run)
         if applied:
             say(f"Applied my {task} to chapter {chapter}." + (f" {summary}" if summary else ""), intent="result")
             out = {"version_id": v.id, "applied": True}
         else:
             # ask mode, or autopilot on a chapter the author changed meanwhile: propose, never overwrite
-            conflict = agent.autonomy == "autopilot"
+            conflict = mode == "auto"
             if conflict:
                 _mark_conflict(s, v.id)
             verdict = judge.pairwise(lambda sy, us: _complete(s, run_id, agent, sy, us), ch.text, revised, v.id)
@@ -748,29 +783,52 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
             out = {"version_id": v.id, "applied": False}
 
     elif task == "check":
+        # Persist deterministic evidence before any fallible model work. No state updates,
+        # episode memory, handoffs or later pipeline steps can be triggered by a review.
         findings = continuity_findings(s, project_id, chapter) or []
-        listed = "\n".join(f"- [{f.get('severity', 'warning')}] {f.get('message', '')}" for f in findings[:20])
-        spec = ("Check this chapter for continuity problems against the Codex and memories."
-                + (f"\nDeterministic checks already found:\n{listed}" if listed else ""))
-        pack = ctx.build(s, project_id, agent, task, chapter, instruction, task_spec=spec)
-        raw = _complete(s, run_id, agent, pack.system, pack.user)
-        rep = mem.parse_block_fields(raw, "CONTINUITY_REPORT")
-        status = ((rep.get("Status") or ["PASS"])[0] or "PASS").upper().split()[0]
-        issues = rep.get("Critical_Issues", []) + rep.get("Warnings", [])
-        for f in mem.parse_block_fields(raw, "CONTINUITY_STATE_UPDATE").get("New_Facts_Established", [])[:6]:
-            mem.remember(s, project_id, "fact", f, chapter=chapter, source=f"chapter:{chapter}", importance=0.55)
-        all_issues = [f.get("message", "") for f in findings] + issues
-        if findings or (status in ("FAIL", "WARNING") and issues):
-            body = f"Continuity objection on chapter {chapter}:\n" + "\n".join(f"- {x}" for x in all_issues[:8] if x)
+        run = s.get(Run, run_id)
+        if run:
+            run.output = review_policy.report(findings, "INCOMPLETE", [], "pending")
+            s.commit()
+        issues: list[str] = []
+        status, coverage = "INCOMPLETE", "missing_text"
+        pack = None
+        if ch and base_text and base_text.strip():
+            listed = "\n".join(f"- {f['message']}" for f in findings[:20])
+            spec = ("Review only. Return one [CONTINUITY_REPORT] with Status, Critical_Issues and Warnings. "
+                    "Use [None] for empty lists. Do not update story state.\nKnown issues:\n" + listed)
+            try:
+                pack = ctx.build(s, project_id, agent, task, chapter, instruction, task_spec=spec)
+                raw = _complete(s, run_id, agent, pack.system, pack.user)
+                status, issues = review_policy.verdict(raw, chapter)
+                coverage = "malformed" if status == "INCOMPLETE" else "complete"
+            except jobs.Cancelled:
+                raise
+            except Exception:
+                s.rollback()
+                coverage = "failed"
+        jobs.check(run_id)
+        if ch:
+            s.refresh(ch)
+            if ch.revision != base_revision or ch.number != chapter:
+                status, issues, coverage = "INCOMPLETE", [], "stale"
+        out = review_policy.report(findings, status, issues, coverage)
+        out["context"] = pack.meta() if pack else {}
+        if out["issues"]:
+            body = f"Continuity objection on chapter {chapter}:\n" + "\n".join(f"- {x}" for x in out["issues"][:8])
+            if coverage != "complete":
+                body += f"\nModel review incomplete ({coverage})."
+            review_target = {"chapter_id": ch.id, "expected_revision": base_revision} if ch else {}
             say(body, intent="objection", actions=[
-                {"label": "Fix in text", "action": "fix"},
-                {"label": "This is intentional", "action": "intentional",
-                 "keys": [f.get("key") for f in findings if f.get("key")]},
-            ])
-        else:
+                {"label": "Fix in text", "action": "fix", **review_target},
+                {"label": "This is intentional", "action": "intentional", **review_target,
+                 "keys": [f["key"] for f in findings if f.get("key")]},
+            ] if ch and coverage != "stale" else [])
+        elif status == "PASS":
             say(f"Continuity check on chapter {chapter}: clean.", intent="result")
-        out = {"status": "WARNING" if findings and status == "PASS" else status, "findings": len(findings),
-               "issues": all_issues}
+        else:
+            say(f"Continuity check incomplete ({coverage}). Review chapter {chapter} again.", intent="result")
+        return out
 
     elif task == "voice":
         spec = "Assess this chapter's voice against the style guide and end with the [STYLE_STATE_UPDATE] block."
@@ -778,12 +836,10 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
         raw = _complete(s, run_id, agent, pack.system, pack.user)
         upd = mem.parse_block_fields(raw, "STYLE_STATE_UPDATE")
         drift = upd.get("Drift_Detected", [])
-        for drift_note in drift[:5]:
-            mem.remember(s, project_id, "style", drift_note, chapter=chapter, source=f"chapter:{chapter}", importance=0.5)
         score = (upd.get("Consistency_Score") or [""])[0]
         say(f"Voice check on chapter {chapter}" + (f": consistency {score}" if score else "") +
             (f". {len(drift)} drift notes." if drift else "."), intent="result")
-        out = {"consistency": score, "drift": drift}
+        return {"consistency": score, "drift": drift, "context": pack.meta()}
     else:
         pack = None
 
@@ -803,7 +859,7 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
 
     remaining = list(payload.get("pipeline") or [])
     if remaining and ((task == "draft" and not out.get("applied")) or
-                      (task in ("edit", "revise") and agent.autonomy == "autopilot" and not out.get("applied"))):
+                      (task in ("edit", "revise") and mode == "auto" and not out.get("applied"))):
         say("Pipeline paused. Review the conflicting version before continuing.", intent="note")
         return out
     if remaining and chapter is not None:
@@ -839,7 +895,11 @@ def _handoff(s: Session, project_id: str, thread_id: str | None, src: Agent, tar
         post(s, project_id, thread_id, "system",
              f"Handoff chain stopped after {MAX_HOPS} hops. Reply to continue.", intent="note")
         return
-    if target.autonomy == "autopilot":
+    mode = review_policy.current(s, target, "handoff")
+    if mode == "feedback":
+        post(s, project_id, thread_id, f"agent:{src.id}", request, intent="note", run_id=run_id)
+        return
+    if mode == "auto":
         post(s, project_id, thread_id, f"agent:{src.id}", request, intent="handoff", recipients=[target.id],
              run_id=run_id)
         tgt_id = target.id
@@ -894,7 +954,7 @@ def execute_action(session: Session, project_id: str, msg: Message, action: str)
         return _execute_action(session, project_id, msg, action, spec)
     original = list(msg.actions or [])
     # The accept card and the chapter must either both commit or both survive a crash.
-    if action == "accept":
+    if action in ("accept", "intentional", "save_facts"):
         if not _claim_actions(session, msg.id, commit=False):
             raise ValueError("This has already been handled.")
         return _execute_action(session, project_id, msg, action, spec)
@@ -920,11 +980,33 @@ def _execute_action(session: Session, project_id: str, msg: Message, action: str
     if spec is None:
         raise ValueError(f"Action '{action}' is not available on this message")
     ch = get_chapter(session, project_id, chapter) if chapter is not None else None
-    if action == "run":
+    if action in ("fix", "intentional", "save_facts") and (
+        not ch or ch.id != spec.get("chapter_id") or not claim(
+            session, ch, revision=spec["expected_revision"], number=ch.number, snapshot=True
+        )
+    ):
+        raise ValueError("The chapter changed. Request a fresh review.")
+    if action == "save_facts":
+        source = session.get(Run, msg.run_id) if msg.run_id else None
+        agent = session.get(Agent, source.agent_id) if source and source.agent_id else None
+        finished = ((source.checkpoint or {}).get("draft") or {}).get("finished", {}) if source else {}
+        if (not source or source.project_id != project_id or source.task != "draft" or not agent
+                or agent.project_id != project_id or review_policy.current(session, agent, "draft_facts") == "feedback"
+                or finished.get("fact_mode") != "propose" or finished.get("facts") != spec["facts"]
+                or finished.get("approved")):
+            raise ValueError("Story fact approval unavailable.")
+        draft = source.checkpoint["draft"]
+        source.checkpoint = {**source.checkpoint, "draft": {**draft, "finished": {**finished, "approved": True}}}
+        for fact in spec["facts"]:
+            mem.remember(session, project_id, "fact", fact, chapter=chapter, source=f"message:{msg.id}",
+                         importance=0.6, commit=False)
+        session.commit()
+        note = "Saved the approved story facts."
+    elif action == "run":
         target_id = (msg.recipients or [None])[0]
         target = session.get(Agent, target_id) if target_id else None
-        if not target:
-            raise ValueError("Handoff target not found")
+        if not target or target.project_id != project_id or review_policy.current(session, target, "handoff") == "feedback":
+            raise ValueError("Handoff target unavailable")
         runs.append(run_task(project_id, target.id, spec.get("task") or "chat", chapter, msg.body,
                              thread_id=msg.thread_id, hops=int(spec.get("hops") or 1)))
         note = f"Approved. {target.name} is on it."
@@ -949,18 +1031,25 @@ def _execute_action(session: Session, project_id: str, msg: Message, action: str
         judge.record_decision(session, spec.get("version_id"), "reject")
         note = "Rejected. The revision stays in version history."
     elif action == "intentional":
-        for key in spec.get("keys") or []:
-            session.add(ContinuityExemption(project_id=project_id, finding_key=key, reason="Author: intentional"))
-        mem.remember(session, project_id, "decision", f"Intentional, not a continuity error: {msg.body[:400]}",
-                     chapter=chapter, source=f"message:{msg.id}", importance=0.8, commit=False)
+        for key in spec.get("keys") or [f"review:{msg.id}"]:
+            if session.exec(select(ContinuityExemption).where(
+                ContinuityExemption.project_id == project_id, ContinuityExemption.finding_key == key
+            )).first():
+                continue
+            exemption = ContinuityExemption(project_id=project_id, finding_key=key, reason="Author: intentional")
+            session.add(exemption)
+            mem.remember(session, project_id, "decision", f"Intentional, not a continuity error: {msg.body[:400]}",
+                         chapter=chapter, source=f"exemption:{exemption.id}", importance=0.8, commit=False)
         session.commit()
         note = "Marked intentional. The Guardian will remember."
     elif action == "fix":
         editor = pick_agent(session, project_id, "revise", chapter)
         if not editor or chapter is None:
             raise ValueError("No editor available")
+        session.commit()  # release the snapshot lock before submitting work
         runs.append(run_task(project_id, editor.id, "revise", chapter, f"Fix this continuity problem:\n{msg.body}",
-                             thread_id=msg.thread_id))
+                             thread_id=msg.thread_id, proposal_only=True,
+                             target_base=(spec["chapter_id"], spec["expected_revision"])))
         note = f"{editor.name} is revising to fix it."
     refreshed = session.get(Message, msg.id)
     if refreshed is None:

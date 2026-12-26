@@ -117,7 +117,9 @@ export default function ChapterAgentPanel({ projectId, chapter, beforeRun }: {
                       <ArrowAgain className="h-3.5 w-3.5" /> Retry
                     </Button>
                   )}
-                  <StageIcon status={st.status} />
+                  {st.review && st.review !== "PASS"
+                    ? <span className="text-xs font-semibold text-fail">{st.review === "INCOMPLETE" ? "Incomplete" : "Issues found"}</span>
+                    : <StageIcon status={st.status} />}
                 </li>
               );
             })}

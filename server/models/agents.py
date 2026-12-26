@@ -25,6 +25,7 @@ class Agent(SQLModel, table=True):
     temperature: float = 0.7
     use_voice_dna: bool = True
     autonomy: str = "ask"  # ask | autopilot
+    grants: dict = json_field()
     enabled: bool = True
     created_at: datetime = created_field()
 

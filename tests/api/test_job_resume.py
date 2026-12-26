@@ -73,6 +73,7 @@ def test_crash_after_beat_two_resumes_and_each_beat_lands_once(client, project, 
     pid = project["id"]
     scribe = scribe_with_chapter(pid)
     log = []
+    client.patch(f"/api/projects/{pid}/agents/{scribe}", json={"grants": {"draft_facts": "auto"}})
     draft_stub(monkeypatch, log, crash_on=3)
 
     with pytest.raises(Crash):
@@ -167,7 +168,7 @@ def test_a_crash_between_chapters_resumes_the_import(client, project, monkeypatc
                                 ParsedChapter(title="Bells", act=1, text=CH2, words=13)],
                       detected_by="test")
     with pytest.raises(Crash):
-        onboard.start(pid, book, "book.txt")
+        onboard.start(pid, book, "book.txt", allow_facts=True)
 
     with Session(engine()) as s:
         run = s.exec(select(Run).where(Run.project_id == pid, Run.task == "import")).one()

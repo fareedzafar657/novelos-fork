@@ -112,6 +112,8 @@ def cancel(run_id: str) -> str | None:
             return None
         project_id, status = run.project_id, run.status
         if status == "queued":
+            if run.task == "check":
+                run.output = {"status": "INCOMPLETE", "coverage": {"deterministic": "skipped", "model": "cancelled"}}
             run.status = "cancelled"
             run.error = "Stopped by the author"
             run.finished_at = now()
@@ -191,6 +193,11 @@ def _set(run_id: str, **fields) -> Run:
         run = s.get(Run, run_id)
         if run is None:
             raise LookupError(f"run {run_id} not found")
+        if run.task == "check" and fields.get("status") in ("cancelled", "failed"):
+            coverage = {"deterministic": "skipped", **(run.output or {}).get("coverage", {})}
+            run.output = {**(run.output or {}), "status": "INCOMPLETE",
+                          "coverage": {**coverage, "model": fields["status"]}}
+            fields["error"] = "Continuity review " + fields["status"]
         for k, v in fields.items():
             setattr(run, k, v)
         s.add(run)
@@ -232,7 +239,7 @@ def _execute(run_id: str, project_id: str, fn: Callable[[str], dict]) -> None:
     except Exception as e:
         traceback.print_exc()
         _set(run_id, status="failed", error=f"{type(e).__name__}: {e}", finished_at=now())
-        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed", "error": str(e)})
+        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
     finally:
         with _cancel_lock:
             _cancelled.discard(run_id)

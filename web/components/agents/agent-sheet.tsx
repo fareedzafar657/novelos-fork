@@ -15,7 +15,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import {
-  ALL_ROLES, CORE_ROLES, agentKeys, agentsApi, type Agent, type Autonomy, type RoomChapter, type Run,
+  ALL_ROLES, CORE_ROLES, agentKeys, agentsApi, type Agent, type Autonomy, type ReviewMode, type RoomChapter, type Run,
 } from "@/lib/api/agents";
 import { settingsApi, settingsKeys } from "@/lib/api/settings";
 import { roleIcon } from "./agent-icon";
@@ -93,7 +93,7 @@ function ChapterChips({ chosen, chapters, onAdd, onRemove, busy }: {
   );
 }
 
-type Draft = Pick<Agent, "name" | "brief" | "provider" | "model" | "temperature" | "use_voice_dna" | "autonomy" | "enabled">;
+type Draft = Pick<Agent, "name" | "brief" | "provider" | "model" | "temperature" | "use_voice_dna" | "autonomy" | "enabled" | "grants">;
 const STUDIO = "__studio";
 const ROLE = "__role";
 
@@ -221,8 +221,8 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
   const creating = !agent;
   const [draft, setDraft] = useState<Draft>(() => {
     if (!agent) return { name: "", brief: "", provider: "", model: "", temperature: 0.8, use_voice_dna: true, autonomy: "ask", enabled: true };
-    const { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled } = agent;
-    return { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled };
+    const { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled, grants } = agent;
+    return { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled, grants };
   });
   const [role, setRole] = useState<string>("scribe");
   const [newChapters, setNewChapters] = useState<number[]>([]);
@@ -354,6 +354,25 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
               ))}
             </div>
           </div>
+        </div>
+
+        <div>
+          <Label>Task permissions</Label>
+          {([["handoff", "Incoming handoffs"], ["draft", "Draft prose"], ["edit", "Edit prose"],
+            ["revise", "Revise prose"], ["draft_facts", "Save inferred draft facts"]] as const).map(([key, label]) => (
+            <label key={key} className="flex items-center justify-between gap-2 py-1 text-[13px] text-body">
+              {label}
+              <select className="rounded-md border border-rule bg-paper p-1 text-ink"
+                value={draft.grants?.[key] ?? (key === "draft" ? "auto" : key === "draft_facts" ? "propose" : "")}
+                onChange={e => set({ grants: { ...draft.grants, [key]: (e.target.value || null) as ReviewMode | null } })}>
+                {key !== "draft" && key !== "draft_facts" && <option value="">Use autonomy</option>}
+                <option value="feedback">{key === "draft_facts" ? "Do not save" : "Feedback only"}</option>
+                <option value="propose">Require approval</option>
+                <option value="auto">Automatic</option>
+              </select>
+            </label>
+          ))}
+          <p className="mt-2 text-xs text-muted">Only you can make story rulings or publish. Reviews never save facts.</p>
         </div>
 
         <div>

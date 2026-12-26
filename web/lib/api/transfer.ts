@@ -72,8 +72,8 @@ export const transferApi = {
       title: meta.title ?? "", author: meta.author ?? "", genre: meta.genre ?? "",
     })),
   /** First run: creates the book and starts the one import job. */
-  startImport: (file: File, meta: { title?: string }) =>
-    api.post<{ project: Project; run_id: string }>("/projects/import/start", form(file, { title: meta.title ?? "" })),
+  startImport: (file: File, meta: { title?: string; allowFacts?: boolean }) =>
+    api.post<{ project: Project; run_id: string }>("/projects/import/start", form(file, { title: meta.title ?? "", allow_facts: String(!!meta.allowFacts) })),
   importRun: (id: string, rid: string) => api.get<ImportRun>(`/projects/${id}/runs/${rid}`),
   restore: (file: File) => api.post<Project>("/projects/restore", form(file)),
   backupUrl: (id: string) => `/api/projects/${id}/backup`,

@@ -174,7 +174,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
     query = " ".join(x for x in [instruction, ch.synopsis if ch else "", _beats_text(ch.beats) if ch else ""] if x)
     # Bi-temporal cut: the book as it stands at the chapter being written.
     memories = mem.recall(session, project_id, query or (ch.title if ch else task), agent_id=agent.id,
-                          chapter=chapter, k=12, as_of=chapter)
+                          chapter=chapter, k=12, as_of=chapter, touch=task not in ("check", "voice"))
     ruled = {m.id for m in rulings}
     memories = [m for m in memories if m.id not in ruled]
     if memories:
