@@ -9,6 +9,7 @@ import { Field, Input } from "@/components/ui/field";
 import { Page, PageHeader } from "@/components/ui/page";
 import { projectsApi, qk } from "@/lib/api";
 import { purposes, sources, type Purpose, type Receipt, type Source } from "@/lib/api/sources";
+import { useHydrated } from "@/lib/use-hydrated";
 import { universes } from "@/lib/api/universes";
 
 const field = "block w-full rounded-lg border border-rule bg-paper px-3 py-2 text-sm text-ink";
@@ -18,6 +19,7 @@ const families = ["manga", "guide", "wiki", "official", "fan compilation", "orig
 export function SourceInbox() {
   const books = useQuery({ queryKey: qk.projects, queryFn: projectsApi.list });
   const libraries = useQuery({ queryKey: ["universes"], queryFn: universes.list });
+  const ready = useHydrated();
   const [purpose, choose] = useState<Purpose | "">("");
   const [owner, select] = useState("");
   const library = purpose === "candidate";
@@ -30,10 +32,10 @@ export function SourceInbox() {
       description="Register one source at a time. Nothing here creates chapters, publishes canon, trains a voice or sends content to AI."
       actions={<Link className="text-sm underline" href="/">Back to books</Link>} />
     <div className="my-6 grid gap-4 sm:grid-cols-2">
-      <Field label="Intended use"><select className={field} value={purpose} onChange={e => {
+      <Field label="Intended use"><select className={field} disabled={!ready} value={purpose} onChange={e => {
         choose(e.target.value as Purpose); select("");
       }}>
-        <option value="">Choose a purpose</option>
+        <option value="">{ready ? "Choose a purpose" : "Loading purposes…"}</option>
         {Object.entries(purposes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></Field>
       {purpose && <Field label={library ? "Universe library" : "Writing project"}>

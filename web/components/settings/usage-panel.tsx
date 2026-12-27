@@ -28,7 +28,9 @@ export function UsagePanel({ providers }: { providers: ProviderInfo[] }) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState("studio");
   const projects = useQuery({ queryKey: ["projects"], queryFn: projectsApi.list, enabled: open });
+  // An early native toggle can finish before React subscribes. Read it on attachment.
   return <details className="mt-6 rounded-2xl border border-rule p-5 text-sm text-body"
+    suppressHydrationWarning ref={node => { if (node?.open) setOpen(true); }}
     onToggle={e => setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold text-ink">Permissions and spending</summary>
     {open && <>

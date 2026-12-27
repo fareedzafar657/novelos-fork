@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { useHydrated } from "@/lib/use-hydrated";
 import { friendlyError } from "@/lib/errors";
 
 const root=(id:string)=>`/projects/${id}/manuscript-review`;
@@ -236,10 +237,14 @@ function Controls({id,data,refresh}:{id:string;data:Book;refresh:()=>Promise<voi
 }
 
 export function ReviewControls({id}:{id:string}){
+  const ready = useHydrated();
   const [open,setOpen]=useState(false);
   const q=useQuery({queryKey:["review-book",id],queryFn:()=>api.get<Book>(root(id)),gcTime:0,enabled:open});
   return <section className={card+" mt-5"}>
-    <button className="font-semibold text-gall" aria-expanded={open} onClick={()=>setOpen(!open)}>Manuscript review</button>
+    <button className="font-semibold text-gall disabled:opacity-50" disabled={!ready}
+      aria-expanded={open} onClick={()=>setOpen(!open)}>
+      {ready ? "Manuscript review" : "Loading manuscript review…"}
+    </button>
     {open && (q.error?<p role="alert">{friendlyError(q.error)}</p>:q.data?<Controls id={id} data={q.data} refresh={async()=>{await q.refetch({throwOnError:true});}}/>:<p>Loading review controls…</p>)}
   </section>;
 }
