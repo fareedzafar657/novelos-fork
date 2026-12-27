@@ -11,6 +11,10 @@ Open **Settings → Connections → Search and embedding indexes** and select a 
 
 ## Optional semantic search
 
+For a CPU-only installation, start with one encoder loaded and one request at a time. Compare the same short passages in both languages against keyword search. Record the exact model tag, digest and returned vector length before creating the profile. Model download size alone cannot predict peak memory or response time.
+
+NovelOS asks Ollama to reject inputs beyond its context window. A failed build leaves the active generation in place. Check the length of the passages and select a suitable model or split long entries before rebuilding. Rollback checks the saved vector count, dimensions, normalization and a similarity lookup before switching. A damaged snapshot requires a rebuild. Current source permissions still apply after a successful rollback.
+
 1. Configure an existing loopback Ollama or OpenAI API connection. Select a multilingual embedding model available through that connection. The writing model is independent.
 2. In **Permissions and spending**, choose the same book and grant the embedding operation. A background build needs manuscript permission for memory or source permission for library accounts. Interactive embedding of a question requires both content permissions because a question can contain excerpts. Agent jobs use background permissions. Use an exact model grant and a spending limit for metered calls. OpenAI uses the configured per-call ceiling. No automatic provider substitution occurs.
 3. Choose the content type, provider, model, output dimension, language labels and model revision. **Build or refresh** starts a background run. Set the dimension to the actual output size. Change the revision when replacing model weights under the same name. Language labels identify a profile and do not translate queries.

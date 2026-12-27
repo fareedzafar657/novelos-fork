@@ -1,9 +1,10 @@
 """Disposable projects, synthetic English and Japanese examples, no live provider."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 from test_dispatch_policy import configure
 from test_release_policy import approve, ok, publish, setup, source, submit
 from test_universe_membership import change
@@ -11,7 +12,7 @@ from test_universe_membership import change
 from scripts.eval.suites.retrieval import CASES, MODES, TEXTS, fixture_vector
 from server import jobs, llm
 from server.db import engine
-from server.models import Connection, Run
+from server.models import Connection, IndexVector, Run
 from server.recovery import recover_interrupted
 from server.services import index_jobs, retrieval
 
@@ -129,6 +130,9 @@ def test_scoped_fallback_and_content_change(client, indexed, project, monkeypatc
     monkeypatch.setattr(retrieval, "encode", lambda *a, **kw: (_ for _ in ()).throw(ValueError()))
     fallback = search(client, url, "letter")
     assert fallback["fallback"] and fallback["hits"]
+    vector = search(client, url, "letter", mode="vector")
+    assert vector["coverage"]["memory"] == "unavailable"
+    assert not vector["hits"] and not vector["fallback"]
     ok(client.post(url + "/access/protect"))
     assert not search(client, url, "courier")["hits"]
     assert client.post(url + "/retrieval/indexes", json=PROFILE).status_code == 403
@@ -159,6 +163,7 @@ def test_guarded_embedding(client, project, monkeypatch):
     seen = []
 
     def reply(request):
+        assert json.loads(request.content)["truncate"] is False
         seen.append(request.url.path)
         return httpx.Response(200, json={"embeddings": [[3, 4, 0]]})
 
@@ -181,7 +186,6 @@ def test_guarded_embedding(client, project, monkeypatch):
 
 def test_pinned_library_rollback_cannot_restore_withdrawn_text(client, indexed, project):
     import hashlib
-    import json
 
     from test_source_isolation import REF
 
@@ -246,6 +250,7 @@ def test_external_route_requires_metered_grant_and_limit(client, project, monkey
     seen = []
 
     def respond(request):
+        assert "truncate" not in json.loads(request.content)
         seen.append(str(request.url))
         return httpx.Response(200, json={"data": [{"embedding": [0, 1, 0]}]})
 
@@ -326,3 +331,59 @@ def test_attribute_breaks_a_tie_for_a_subject_outside_the_vocabulary():
             retrieval.Document("b", "memory", "The locket is oval.", "fact")]
     scores = retrieval.lexical(docs, "What shape is the locket?")
     assert scores["b"] > scores["a"]
+
+
+def test_rollback_rechecks_saved_vectors_and_keeps_active_generation(client, indexed):
+    url, tick = indexed
+    previous = build(client, url)
+    tick()
+    current = build(client, url, version="2")
+    tick()
+    with Session(engine()) as s:
+        row = s.exec(select(IndexVector).where(IndexVector.generation_id == previous["id"])).first()
+        for bad in ([0, 0, 0], [1, 0], [2, 0, 0], None):
+            if bad is None:
+                s.delete(row)
+            else:
+                row.values = bad
+                s.add(row)
+            s.commit()
+            response = client.post(url + "/retrieval/indexes/" + previous["id"], json={"action": "rollback"})
+            assert response.status_code == 409
+            assert {g["id"]: g["status"] for g in status(client, url)} == {
+                current["id"]: "active", previous["id"]: "previous"}
+            assert search(client, url, "river", mode="vector")["hits"][0]["text"] == TEXTS[1]
+
+
+def test_profile_change_keeps_search_and_writes_available(client, indexed, monkeypatch):
+    url, tick = indexed
+    build(client, url)
+    tick()
+    old = search(client, url, "river", mode="vector")["hits"][0]["id"]
+    candidate = build(client, url, version="2")
+    seen = []
+    checked = []
+
+    def during_build(s, pid, profile, value, *, background):
+        if not background:
+            assert profile.version == "1"
+            return fixture_vector(value)
+        seen.append(value)
+        if len(seen) == 1:
+            assert search(client, url, "river", mode="vector")["hits"][0]["id"] == old
+            client.delete(url + "/memory/" + old).raise_for_status()
+            new = add(client, url, "Orchard blossoms arrived.")
+            assert search(client, url, "blossoms")["hits"][0]["id"] == new["id"]
+            assert not search(client, url, "river", mode="vector")["hits"]
+            checked.append(True)
+        return fixture_vector(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(retrieval, "encode", during_build)
+        tick()
+    assert checked == [True]
+    assert [r["status"] for r in status(client, url)] == ["failed", "active"]
+    command(client, url, candidate["id"], "resume")
+    tick()
+    assert status(client, url)[0]["status"] == "active"
+    assert not search(client, url, "river", mode="vector")["hits"]

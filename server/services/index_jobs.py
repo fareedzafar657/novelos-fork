@@ -1,5 +1,6 @@
 """Side-by-side exact indexes. Never hold a write transaction over an encoder call."""
 
+import math
 import time
 
 from fastapi import HTTPException
@@ -94,6 +95,15 @@ def control(s: Session, pid: str, key: str, action: str) -> dict:
     if action == "rollback" and g.status == "previous":
         if any(x.kind == g.kind and x.status == "building" for x in generations(s, pid)):
             raise HTTPException(409, "Pause the current build before rollback.")
+        # A previous generation may cover a different corpus. Check its own
+        # snapshot here. Search still filters it against current permissions.
+        try:
+            indexed = vectors(s, g)
+            if len(indexed) != g.progress["total"]:
+                raise ValueError("Incomplete snapshot.")
+            validate_vectors(s, g, indexed, ret.Profile(**g.profile))
+        except (ValueError, OverflowError, TypeError, KeyError) as exc:
+            raise HTTPException(409, "Previous index failed validation. Rebuild it instead.") from exc
         switch(s, g)
     elif action == "pause" and g.status == "building":
         g.status = "paused"
@@ -121,10 +131,19 @@ def validate(s: Session, g: IndexGeneration, expected: set[str], profile: ret.Pr
     indexed = vectors(s, g)
     if not expected or set(indexed) != expected or set(corpus(s, g.project_id, profile)) != expected:
         raise ValueError("Corpus changed.")
+    validate_vectors(s, g, indexed, profile)
+
+
+def validate_vectors(s: Session, g: IndexGeneration, indexed: dict, profile: ret.Profile):
+    if not indexed or profile.kind != g.kind:
+        raise ValueError("Invalid index profile.")
     for vector in indexed.values():
         ret.normalized(vector, profile.dimension)
-    first = min(expected)
-    if ret.exact(s, g, {first}, indexed[first]).get(first, 0) < 0.999:
+        if not math.isclose(math.hypot(*vector), 1.0, abs_tol=1e-6):
+            raise ValueError("Stored vector is not normalized.")
+    first = min(indexed)
+    similarity = ret.exact(s, g, {first}, indexed[first]).get(first, 0)
+    if not math.isfinite(similarity) or similarity < 0.999:
         raise ValueError("Exact lookup failed.")
 
 

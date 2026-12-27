@@ -306,8 +306,12 @@ def embed_text(route: Route, pid: str, text: str, *, background: bool, manuscrip
     with dispatch.attempt(route.provider, "embedding", project=pid, model=route.model, task="embedding",
                           background=background, base=base, input_bytes=len(text.encode()),
                           manuscript=manuscript, source=source) as usage:
+        payload = {"model": route.model, "input": text}
+        if route.provider == "ollama":
+            # The fingerprint covers the whole passage. Never index a silent prefix.
+            payload["truncate"] = False
         with httpx.Client(trust_env=False, timeout=20 if background else 4) as client, client.stream(
-            "POST", base + path, json={"model": route.model, "input": text}, headers=headers
+            "POST", base + path, json=payload, headers=headers
         ) as response:
             response.raise_for_status()
             body = bytearray()
