@@ -437,6 +437,21 @@ class LLMError(RuntimeError):
     """Raised when the LLM call cannot be made or fails."""
 
 
+def _claude_failure(detail: str) -> LLMError:
+    """CLI errors may echo prompts. Preserve only actionable categories."""
+    lower = detail.lower()
+    for markers, message in (
+        (("not logged in", "login", "auth", "401", "403", "sign in"), "Authentication failed. Check claude login."),
+        (("context length", "context_length", "too long", "context window"), "Prompt is too long."),
+        (("rate limit", "429", "usage limit"), "Rate limited."),
+        (("invalid model", "unknown model", "model not found"), "Model not found."),
+        (("timed out", "connection"), "Connection failed."),
+    ):
+        if any(marker in lower for marker in markers):
+            return LLMError(f"Claude Code CLI: {message}")
+    return LLMError("Claude Code CLI request failed. Check the CLI in a terminal.")
+
+
 # --------------------------------------------------------------------------- client
 
 class LLMClient:
@@ -1098,7 +1113,7 @@ class LLMClient:
                         "output": int(usage.get("output_tokens", 0)),
                     }
                     if evt.get("is_error"):
-                        raise LLMError(f"Claude Code CLI error: {evt.get('result') or 'unknown'}")
+                        raise _claude_failure(str(evt.get("result") or evt.get("subtype")))
                     if not streamed and evt.get("result"):  # older CLIs without partial messages
                         yield evt["result"]
             rc = proc.wait()
@@ -1113,8 +1128,8 @@ class LLMClient:
             err_file.close()
         if timed_out.is_set():
             raise TimeoutError(f"The {label} did not answer within {self.timeout:.0f}s")
-        if rc != 0 and not streamed:
-            raise LLMError(f"{label} failed (exit {rc}): {stderr}")
+        if rc != 0:
+            raise _claude_failure(stderr)
 
     def _complete_claude_cli(self, system: str, user: str) -> str:
         """Run the prompt through the Claude Code CLI in non-interactive print mode.
@@ -1137,23 +1152,18 @@ class LLMClient:
             raise TimeoutError(f"The Claude Code CLI did not answer within {self.timeout:.0f}s") from e
         except OSError as e:
             raise LLMError(f"Failed to invoke the Claude Code CLI: {e}") from e
-        if proc.returncode != 0:
-            stderr = (proc.stderr or "").strip()
-            hint = ""
-            if "login" in stderr.lower() or "auth" in stderr.lower() or not stderr:
-                hint = " you may need to run `claude login`."
-            raise LLMError(f"Claude Code CLI failed (exit {proc.returncode}): {stderr}{hint}")
-        out = (proc.stdout or "").strip()
-        if not out:
-            raise LLMError("Claude Code CLI returned no output.")
+        # Print mode can report errors in the JSON result even with empty stderr.
         try:
-            data = json.loads(out)
-        except json.JSONDecodeError as e:
-            raise LLMError(f"Could not parse Claude Code CLI output as JSON: {e}") from e
-        # The print-mode JSON envelope carries the assistant text in "result".
-        text = data.get("result") if isinstance(data, dict) else None
-        if not text:
-            raise LLMError(f"Claude Code CLI JSON had no 'result' text: {out[:200]}")
+            data = json.loads(proc.stdout or "")
+        except json.JSONDecodeError:
+            raise _claude_failure(proc.stderr or "") from None
+        if not isinstance(data, dict):
+            raise LLMError("Unexpected Claude Code CLI response.")
+        if proc.returncode or data.get("is_error"):
+            raise _claude_failure(f"{proc.stderr or ''} {data.get('result')} {data.get('subtype')}")
+        text = data.get("result")
+        if not isinstance(text, str) or not text:
+            raise LLMError("Claude Code CLI JSON had no result text.")
         usage = data.get("usage") or {}
         self.last_usage = {
             "input": int(usage.get("input_tokens", 0)) + int(usage.get("cache_read_input_tokens", 0))

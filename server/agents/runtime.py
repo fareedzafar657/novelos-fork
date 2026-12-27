@@ -320,7 +320,11 @@ def _complete(s: Session, run_id: str, agent: Agent, system: str, user: str,
                 events.publish(agent.project_id, "message.delta",
                                {"id": stream_to.id, "thread_id": stream_to.thread_id, "body": _visible(so_far)})
 
+            # Some CLIs emit a single final chunk. Stop even if there is no next delta.
+            jobs.check(run_id)
+
         text, route, model = llm.complete_streaming(s, system, user, agent=agent, on_text=on_text)
+        jobs.check(run_id)
     run = s.get(Run, run_id)
     if run:
         run.provider = (route.provider if route else "") or run.provider or "auto"

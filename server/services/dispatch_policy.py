@@ -19,7 +19,7 @@ from sqlmodel import Session, col, select
 from core.llm_client import LLMError
 
 from ..db import engine
-from ..models import DispatchAttempt, DispatchConfig, Project
+from ..models import DispatchAttempt, DispatchConfig, Project, Run
 from ..models.base import now
 from . import access
 from . import provider_capabilities as caps
@@ -249,6 +249,13 @@ def attempt(provider: str, operation: str, *, project: str = "", model: str = ""
             from ..jobs import check
             check(job.run)
         reason = _authorize(s, scope, d, local)
+        # Record the authorized route before I/O. A cancelled stream never returns
+        # a completion to the agent, but its run still needs a provider identity.
+        if not reason and job and operation == "text" and agent:
+            run = s.get(Run, job.run)
+            if run and run.project_id == scope and run.agent_id == agent:
+                run.provider, run.model = provider, model
+                s.add(run)
         row = DispatchAttempt(scope=scope, status="denied" if reason else "reserved", detail={**d, "reason": reason})
         s.add(row)
     if reason:

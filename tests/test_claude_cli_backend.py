@@ -120,3 +120,21 @@ def test_complete_claude_cli_bad_json_raises(clean_env):
     clean_env.setattr(llm_client.subprocess, "run", fake_run)
     with pytest.raises(LLMError):
         client.complete(system="s", user="u")
+
+
+@pytest.mark.parametrize("code", [0, 1])
+@pytest.mark.parametrize("detail, expected", [
+    ("Not logged in", "Authentication"),
+    ("context_length_exceeded", "too long"),
+    ("rate limit", "Rate limited"),
+    ("unknown model", "Model not found"),
+    ("unexpected", "request failed"),
+])
+def test_json_errors_are_never_prose_or_raw_diagnostics(clean_env, code, detail, expected):
+    client = _make_cli_client(clean_env)
+    body = json.dumps({"is_error": True, "result": detail + " private-prompt"})
+    clean_env.setattr(llm_client.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, code, stdout=body, stderr=""))
+    with pytest.raises(LLMError, match=expected) as error:
+        client.complete(system="s", user="u")
+    assert "private-prompt" not in str(error.value)
