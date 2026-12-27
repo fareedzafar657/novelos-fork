@@ -55,6 +55,7 @@ class Request(Strict):
     engine: Literal["manual", "rapidocr", "tesseract", "ollama", "openai"]
     model: str = ""
     confirmed: bool = False
+    unresolved: bool = False
     reading: Reading | None = None
 
     @model_validator(mode="after")
@@ -62,6 +63,8 @@ class Request(Strict):
         x, y, right, bottom = self.box
         if not (0 <= x < right <= 1000 and 0 <= y < bottom <= 1000):
             raise ValueError("Invalid region.")
+        if self.unresolved and self.engine != "manual":
+            raise ValueError("Only a manual reading can be marked unresolved.")
         if (self.engine == "manual") != (self.reading is not None):
             raise ValueError("Provide a reading only for manual corrections.")
         if self.engine in ("ollama", "openai") and not (self.model and self.confirmed):
@@ -152,8 +155,9 @@ def annotated(items: list[dict]) -> list[dict]:
         current = latest[region(item)] == item["id"]
         if stale or not current:
             invalid.add(item["id"])
+        reviewed = item["engine"] == "manual" and not item["uncertain"] and not item.get("unresolved")
         output.append({**item, "current": current, "stale": stale,
-                       "status": "recheck" if stale else "reviewed" if item["engine"] == "manual" else "pending"})
+                       "status": "recheck" if stale else "reviewed" if reviewed else "pending"})
     return output
 
 
@@ -183,6 +187,10 @@ def entry(data: Request, items: list[dict], locator: str, result: dict) -> dict:
     prior = [i for i in items if region(i) == region(item)]
     conflict = any(any(i["reading"][k] != getattr(reading, k) for k in ("text", "translation", "speakers"))
                    for i in prior)
+    if data.engine == "manual" and prior and reading.translation:
+        last_translation = prior[-1]["reading"]["translation"]
+        if last_translation and last_translation != reading.translation:
+            item["unresolved"] = True
     return {**item, "id": len(items) + 1, "locator": locator, "reading": reading.model_dump(),
             "lines": result.get("lines", []), "size": result.get("size"), "conflict": conflict,
             "uncertain": reading.confidence < data.threshold, "created": now().isoformat()}

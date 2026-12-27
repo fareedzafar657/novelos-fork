@@ -83,12 +83,25 @@ def recognize(image: Image.Image, engine: str, script: str) -> dict:
                                  capture_output=True, timeout=20, check=True)
         except (OSError, subprocess.SubprocessError) as exc:
             raise Refused("Tesseract or its selected language pack is unavailable.") from exc
+        columns = {}
         for row in csv.DictReader(io.StringIO(out.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE):
             if row["text"].strip():
                 x, y, w, h = (int(row[k]) for k in ("left", "top", "width", "height"))
-                lines.append((row["text"], round(float(row["conf"])), [x, y, x + w, y + h]))
-    if script == "jpn_vert":
-        lines.sort(key=lambda item: (-item[2][0], item[2][1]))
+                word = (row["text"], round(float(row["conf"])), [x, y, x + w, y + h])
+                if vertical:
+                    # Tesseract returns words in reading order within a line. A
+                    # wider glyph can start farther left than its neighbours.
+                    column = tuple(row.get(k) for k in ("block_num", "par_num", "line_num"))
+                    columns.setdefault(column if all(column) else (x,), []).append(word)
+                else:
+                    lines.append(word)
+        if vertical:
+            def column_position(words):
+                center = sum(box[0] + box[2] for _, _, box in words) / (2 * len(words))
+                return -center, words[0][2][1]
+
+            for words in sorted(columns.values(), key=column_position):
+                lines.extend(words)
     return {"text": (" " if script == "eng" else "").join(t for t, _, _ in lines),
             "confidence": min((max(0, min(100, n)) for _, n, _ in lines), default=0),
             "lines": [{"text": t, "confidence": n, "box": [int(v) for v in box]} for t, n, box in lines[:300]],

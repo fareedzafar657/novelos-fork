@@ -58,6 +58,14 @@ Install the updated server requirements in the target environment before rollout
 
 The visual workspace is limited to retained copies. External paths, reference-only records, private reading and voice samples cannot create saved visual analyses. History is scoped to one receipt and capped at 2,000 versions or 8 MB of serialized history. Review records follow the source through recovery and are removed with its receipt.
 
+### Find and correct a panel reading
+
+Search reading history within the selected receipt for a transcription, translation, speaker or visual note. Matches include earlier versions so an original spelling remains findable. Check the status before using a match. Open its page and choose **Reopen region** to recover the crop. Select **Only this region** to compare readings at the same page coordinates.
+
+Low-confidence manual entries stay pending. Select **Keep pending** when a speaker or interpretation is unresolved. Changing a translation also marks it pending. To resolve a dispute, reopen the latest reading, verify the words and speakers against the crop, clear the pending flag and save at an appropriate confidence. Earlier readings stay in history. Correcting an upstream region flags linked readings for recheck.
+
+Language comparisons keep the receipt, reading ID, page and crop for visual text. A pending comparison is a working alternative and does not establish a fact. Silent panels remain in visual review without creating text units.
+
 ## Recovery and privacy
 
 The studio owner can choose different books. Linked books, beta readers, public media, model prompts and portable book exports receive no source inventory. Reusing a file requires its own registration for each use. Managed bytes are shared internally by fingerprint. Removing a receipt permanently revokes that use. The last managed grant removes the database copy. External originals and existing backups stay intact.

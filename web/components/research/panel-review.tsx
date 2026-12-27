@@ -18,7 +18,7 @@ const blank = { text: "", translation: "", speakers: "", observations: "", infer
 type Item = {
   id: number; page: number; box: number[]; script: string; rtl: boolean; previous: number;
   engine: string; model: string; order: number; reading: typeof blank; status: string;
-  threshold: number; uncertain: boolean; conflict: boolean; current: boolean; stale: boolean; created: string;
+  unresolved?: boolean; threshold: number; uncertain: boolean; conflict: boolean; current: boolean; stale: boolean; created: string;
   lines: { text: string; confidence: number; box: number[] }[];
 };
 type State = { revision: number; items: Item[] };
@@ -41,6 +41,9 @@ export function PanelReview({ root, row, page, navigate }: {
   const [previous, link] = useState(0);
   const [threshold, limit] = useState(80);
   const [reading, edit] = useState(blank);
+  const [unresolved, hold] = useState(false);
+  const [search, find] = useState("");
+  const [onlyRegion, restrict] = useState(false);
   const [selection, choose] = useState<number[]>([]);
   const [saved, save] = useState<State>();
   const origin = useRef<number[]>([]);
@@ -52,16 +55,21 @@ export function PanelReview({ root, row, page, navigate }: {
   const data = query.data;
   const state = saved && saved.revision >= (data?.revision ?? 0) ? saved : data;
   const items = state?.items ?? [];
+  const term = search.normalize("NFKC").trim().toLowerCase();
+  const matches = items.filter(i =>
+    (!onlyRegion || (i.page === page && i.box.join() === box.join())) &&
+    (!term || fields.some(k => i.reading[k].normalize("NFKC").toLowerCase().includes(term))));
   const previousItems = items.filter(i => i.current && !i.stale &&
     (i.page < page || (i.page === page && i.order < order)) && !(i.page === page && i.box.join() === box.join()));
   const write = useMutation({
     mutationFn: ({ engine, model = "" }: { engine: string; model?: string }) => engine === "review"
       ? api.post<State>(url + "/review", { revision: state?.revision, ids: selection })
       : api.post<State>(url, { revision: state?.revision, page, box, order, script, rtl, threshold, engine, model,
-        confirmed: !!model, previous, ...(engine === "manual" ? { reading } : {}) }),
-    onSuccess: result => { save(result); choose([]); edit(blank); },
+        confirmed: !!model, previous, ...(engine === "manual" ? { reading, unresolved } : {}) }),
+    onSuccess: result => { save(result); choose([]); edit(blank); hold(false); find(""); },
   });
   function region(next: number[], rank: number, item?: Item) {
+    hold(!!item?.unresolved);
     crop(next); position(rank); link(item?.previous && items.some(i => i.id === item.previous && i.current && !i.stale) ? item.previous : 0); edit(item?.reading ?? blank);
     if (item) { language(item.script); direction(item.rtl); limit(item.threshold); }
   }
@@ -140,6 +148,9 @@ export function PanelReview({ root, row, page, navigate }: {
             onChange={e => edit({ ...reading, [k]: e.target.value })} /></Field>)}
           <Field label="Confidence (%)"><Input type="number" min={0} max={100} value={reading.confidence}
             onChange={e => edit({ ...reading, confidence: Number(e.target.value) })} /></Field>
+          <label className="block"><input type="checkbox" checked={unresolved}
+            onChange={e => hold(e.target.checked)} /> Keep pending for an unknown speaker or disputed reading</label>
+          <p>Low confidence and changed translations stay pending. Reopen a reading to resolve it.</p>
           <Button onClick={() => write.mutate({ engine: "manual" })}>Save reading</Button>
         </div>
       </div>
@@ -147,8 +158,13 @@ export function PanelReview({ root, row, page, navigate }: {
       {write.error && <p role="alert">{write.error.message} <button type="button" className="underline"
         onClick={() => { save(undefined); void query.refetch(); }}>Reload history</button></p>}
       <h3 className="font-semibold">Reading history / {items.length}</h3>
+      <Field label="Search reading history"><Input type="search" value={search}
+        onChange={e => find(e.target.value)} placeholder="Text, translation, speaker or visual notes" /></Field>
+      <label className="block"><input type="checkbox" checked={onlyRegion}
+        onChange={e => restrict(e.target.checked)} /> Only this region on page {page}</label>
+      {!matches.length && (term || onlyRegion) && <p role="status">No matching readings.</p>}
       <div className="flex gap-3 overflow-x-auto pb-3">
-        {[...items].reverse().map(i => <article key={i.id} className="w-72 shrink-0 space-y-2 rounded-lg border border-rule p-3">
+        {[...matches].reverse().map(i => <article key={i.id} className="w-72 shrink-0 space-y-2 rounded-lg border border-rule p-3">
           <strong>#{i.id} / page {i.page}, panel {i.order}</strong>
           <p>{i.engine} {i.model} / {i.reading.confidence}% / {i.current ? i.status : "earlier version"}</p>
           {i.previous > 0 && <p>Follows #{i.previous}</p>}
@@ -159,7 +175,7 @@ export function PanelReview({ root, row, page, navigate }: {
             <p key={n}>{l.text} / {l.confidence}% / {l.box.join(", ")}</p>)}</details>}
           {i.page === page ? <Button variant="secondary" size="sm" onClick={() => region(i.box, i.order, i)}>Reopen region</Button>
             : <Button variant="secondary" size="sm" onClick={() => navigate(i.page)}>Go to page {i.page}</Button>}
-          {i.current && !i.uncertain && !i.conflict && i.status === "pending" &&
+          {i.current && i.engine !== "manual" && !i.uncertain && !i.conflict && i.status === "pending" &&
             <label className="block"><input type="checkbox" checked={selection.includes(i.id)}
               onChange={e => choose(e.target.checked ? [...selection, i.id] : selection.filter(n => n !== i.id))} /> Reviewed</label>}
         </article>)}

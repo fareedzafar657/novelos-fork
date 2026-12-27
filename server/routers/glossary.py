@@ -122,7 +122,8 @@ def units(s: Session, scope: str, key: str) -> list[dict]:
         if text.strip():
             output.append({"unit": str(n), "locator": u["locator"], "text": text})
     output.extend({"unit": "reading-" + str(item["id"]), "locator": item["locator"],
-                   "box": item["box"], "status": item["status"], "text": item["reading"]["text"],
+                   "page": item["page"], "box": item["box"], "status": item["status"],
+                   "text": item["reading"]["text"],
                    "translation": item["reading"]["translation"]}
                   for item in ocr_review.annotated(ocr_review.history(s, key))
                   if item["current"] and not item["stale"] and item["reading"]["text"])
@@ -143,7 +144,7 @@ def evidence(s: Session, scope: str, ref: Unit, send: bool = False) -> tuple[str
         raise HTTPException(409, "Reading changed. Choose a current unit.")
     meta = {k: row.details[k] for k in ("title", "edition", "revision", "language", "creator", "locator")}
     return unit["text"], {**meta, **ref.model_dump(), "position": unit["locator"],
-                          "box": unit.get("box"), "review": unit.get("status")}
+                          "page": unit.get("page"), "box": unit.get("box"), "review": unit.get("status")}
 
 
 def original(s: Session, scope: str, data: Compare) -> tuple[str, dict]:

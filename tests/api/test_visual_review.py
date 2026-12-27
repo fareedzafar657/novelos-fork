@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -139,3 +140,53 @@ def test_vertical_language_and_column_order(monkeypatch):
     result = visual_analysis.recognize(example(), "tesseract", "jpn_vert")
     assert result["text"] == "\u4e00\u4e8c" and result["confidence"] == 77
     assert result["lines"][0]["box"] == [80, 12, 90, 42]
+
+
+def test_vertical_glyph_width_does_not_change_word_order(monkeypatch):
+    rows = ("block_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+            "1\t1\t1\t1\t5\t10\t20\t30\t90\tD\n"
+            "1\t1\t2\t1\t80\t10\t25\t30\t90\tA\n"
+            "1\t1\t2\t2\t65\t40\t55\t30\t90\tB\n"
+            "1\t1\t2\t3\t80\t70\t25\t30\t90\tC\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=rows.encode()))
+    result = visual_analysis.recognize(example(), "tesseract", "jpn_vert")
+    assert result["text"] == "ABCD"
+
+
+def test_pending_and_selective_recheck(client, workspace, project):
+    def add(revision, box, text, **options):
+        reading = {"text": text, "confidence": options.pop("confidence", 96),
+                   "translation": options.pop("translation", ""), "speakers": options.pop("speakers", "")}
+        body = dict(BASE, revision=revision, box=box, reading=reading, **options)
+        response = client.post(workspace, json=body)
+        response.raise_for_status()
+        return response.json()["items"]
+
+    cell = [20, 400, 200, 500]
+    assert add(0, RIGHT, "Mia", confidence=45)[0]["status"] == "pending"
+    assert add(1, LEFT, "Wait", order=2, previous=1, speakers="?", unresolved=True)[1]["status"] == "pending"
+    assert add(2, cell, "71 m", order=3)[2]["status"] == "reviewed"
+    items = add(3, RIGHT, "Mio")
+    assert items[1]["status"] == "recheck" and items[2]["status"] == "reviewed"
+    items = add(4, LEFT, "Wait", order=2, previous=4, speakers="Ren", translation="Stay")
+    assert items[-1]["status"] == "reviewed"
+    items = add(5, LEFT, "Wait", order=2, previous=4, speakers="Ren", translation="Hold")
+    assert items[-1]["unresolved"] and items[-1]["status"] == "pending"
+    items = add(6, cell, "17 m", order=3)
+    assert items[-1]["status"] == "reviewed" and items[5]["status"] == "pending"
+    items = add(7, LEFT, "Wait", order=2, previous=4, speakers="Ren", translation="Hold")
+    assert items[-1]["status"] == "reviewed"
+    receipt = workspace.split("/")[-2]
+    url = book(project) + "/language"
+    units = client.get(url + "/units/" + receipt).json()
+    assert {u["text"] for u in units} == {"Mio", "Wait", "17 m"}
+    match = next(u for u in units if u["text"] == "17 m")
+    assert match["box"] == cell and match["page"] == 1
+    origin = {"receipt": receipt, "unit": match["unit"]}
+    response = client.post(url + "/compare", json={"revision": 0, "source": "ja", "target": "en",
+                                                   "origin": origin, "alternative": "17 meters"})
+    response.raise_for_status()
+    saved = client.get(url + "/history").json()[0]["origin"]
+    history = client.get(workspace + "/" + str(saved["page"])).json()["items"]
+    assert [i["reading"]["text"] for i in history if i["box"] == saved["box"]] == ["71 m", "17 m"]
+    assert history[0]["reading"]["text"] == "Mia" and history[1]["reading"]["speakers"] == "?"
