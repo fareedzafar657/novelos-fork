@@ -2,7 +2,7 @@
 
 import { clsx } from "clsx";
 import {
-  Bot, BookOpen, Brain, CalendarRange, Download, Fingerprint, GitBranch, Globe, Headphones, Image as ImageIcon,
+  Bot, BookOpen, Brain, Network, CalendarRange, Download, Fingerprint, GitBranch, Globe, Headphones, Image as ImageIcon,
   Inbox, Languages, Library, LibraryBig, Orbit, Plug, Search, Shield, SlidersHorizontal, Users, Users2,
 } from "lucide-react";
 import Link from "next/link";
@@ -35,6 +35,7 @@ function projectNav(id: string): NavGroup[] {
       items: [
         { href: `${p}/codex`, label: "Codex", icon: Users },
         { href: `${p}/timeline`, label: "Timeline", icon: CalendarRange },
+        { href: `${p}/characters`, label: "Perspectives", icon: Network },
         { href: `${p}/continuity`, label: "Continuity", icon: Shield },
         { href: `${p}/memory`, label: "Memory", icon: Brain },
       ],

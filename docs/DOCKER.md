@@ -31,7 +31,7 @@ python -m scripts.docker_db stop
   logins on empty volumes. Health checks authenticate and query the vector type. Each
   service has its own network and restarts with Docker unless explicitly stopped.
   Run `up` again to resume. Avoid `down -v` because it destroys persistent data.
-- `migrate` applies Alembic head to development only. `test` runs the timeline, authorship, Director, writing mode, private reference, evidence review, hybrid search,
+- `migrate` applies Alembic head to development only. `test` runs character perspectives, timeline, authorship, Director, writing mode, private reference, evidence review, hybrid search,
   migration, rollback and recovery suites with a dedicated test URL and disposable schemas.
   Both commands pass settings only to child processes. For a local database client, use
   the login above and the matching `dev_app` or `test_app` password file. A live workspace

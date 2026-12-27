@@ -16,7 +16,8 @@ from .. import jobs, llm
 from ..agents import context, runtime
 from ..db import engine
 from ..models import Agent, Chapter, DirectorPlan, Run
-from . import access, dispatch_policy, review_policy
+from ..models.perspectives import Lens
+from . import access, character_state, dispatch_policy, review_policy
 
 Mode = Literal["manual", "copilot", "collaborative", "director", "revision", "brainstorming"]
 TASKS = {"copilot": "draft", "collaborative": "draft", "director": "draft",
@@ -47,6 +48,7 @@ class Span(Strict):
 
 
 class Command(Transition):
+    perspective: Lens | None = None
     revision: int = Field(ge=0)
     scope: Literal["cursor", "selection", "chapter"]
     target: Span
@@ -78,6 +80,7 @@ class Preview:
     model: str = ""
     director_key: str = ""
     outline_only: bool = False
+    dialogue_input: str = ""
 
     @property
     def writable(self) -> bool:
@@ -133,6 +136,11 @@ def validate(s: Session, pid: str, n: int, cmd: Command, expected: str = "", *,
         raise HTTPException(409, "Chapter changed. Select the current text again.")
     if cmd.scope not in SCOPES[cmd.mode] or ((cmd.discussion or cmd.rewrite) and cmd.mode != "collaborative"):
         raise HTTPException(422, "Invalid scope for this mode.")
+    if cmd.perspective:
+        if (cmd.mode not in ("copilot", "collaborative") or cmd.discussion or cmd.instruction
+                or cmd.rewrite or director_key or outline_only):
+            raise HTTPException(422, "Character dialogue requires a fresh continuation or selection review.")
+        character_state.speaker_context(s, chapter, cmd.perspective)
     if director_key:
         from . import draft_plan
         draft_plan.verify(s, chapter, director_key, agent.id)
@@ -159,6 +167,9 @@ def validate(s: Session, pid: str, n: int, cmd: Command, expected: str = "", *,
 
 def prompt(s: Session, chapter: Chapter, agent: Agent, cmd: Command, outline_only: bool = False):
     start, end = cmd.target.start, cmd.target.end
+    if cmd.perspective:
+        cues = character_state.speaker_context(s, chapter, cmd.perspective)
+        return context.dialogue(cues, chapter.text[start:end] if cmd.mode == "collaborative" else "")
     text = chapter.text
     intent = PROMPTS[cmd.mode]
     if cmd.rewrite:
@@ -201,6 +212,8 @@ def start(s: Session, pid: str, n: int, cmd: Command, *, director_key: str = "",
             with Session(engine()) as db:
                 ch, active = checked(db, entry.agent)
                 pack = prompt(db, ch, active, cmd, outline_only)
+                if cmd.perspective:
+                    entry.dialogue_input = pack.user
                 check()
                 reply, _, model = llm.complete_streaming(
                     db, pack.system, pack.user, agent=active, task=TASKS[cmd.mode],
@@ -241,8 +254,11 @@ def result(s: Session, pid: str, n: int, ticket: Ticket) -> dict:
         raise HTTPException(404, "Unknown writing run.")
     if run.status != "done":
         return {"status": run.status, "error": run.error}
-    validate(s, pid, n, entry.command, entry.agent, director_key=entry.director_key,
-             outline_only=entry.outline_only)
+    ch, agent = validate(s, pid, n, entry.command, entry.agent, director_key=entry.director_key,
+                         outline_only=entry.outline_only)
+    # An earlier witness chapter can change independently of this chapter and timeline.
+    if entry.command.perspective and prompt(s, ch, agent, entry.command).user != entry.dialogue_input:
+        raise HTTPException(409, "Speaker evidence changed. Request another preview.")
     return {"status": "done", "text": entry.text, "writable": entry.writable}
 
 

@@ -2,6 +2,7 @@
 
 import type { Editor, JSONContent } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
+import { emptyLens, Speaker, type Lens } from "./speaker";
 import { Authorship } from "./authorship";
 import { selectionRange } from "@/lib/span-origins";
 import { PlanReview } from "./plan-review";
@@ -60,6 +61,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
 }) {
   const base = `/projects/${id}/chapters/${number}/writing`;
   const { mode, protected: guard } = options;
+  const [lens, setLens] = useState<Lens>();
   const [planned, setPlanned] = useState(false);
   const quick = mode !== "director" || !planned;
   const [instruction, setInstruction] = useState("");
@@ -102,6 +104,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
       await api.post(base + "/enter", { mode: next, chapter_id: chapterId });
       if (editor.isDestroyed) return;
       close();
+      setLens(undefined);
       setPlanned(false);
       change({ ...options, mode: next });
     } catch (error) { setProblem(friendlyError(error)); }
@@ -124,7 +127,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
       ticket.current = "";
       const { key } = await api.post<{ key: string }>(base + "/start", {
         mode, chapter_id: chapterId, revision, scope, target, words, instruction, rewrite,
-        discussion: thread.current, protected: guard && { start: guard.start, end: guard.end },
+        perspective: lens, discussion: thread.current, protected: guard && { start: guard.start, end: guard.end },
       });
       if (seq !== generation.current) {
         await api.post(base + "/discard", { key });
@@ -210,13 +213,22 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
         <textarea className={control + " w-full"} ref={excerpt} rows={5} readOnly aria-label="Proposed passage" value={reply.text} />
         <button className={action} disabled={stale} onClick={() => void accept(true)}>Accept selected text</button>
       </details>}
-      {!pending && (!reply || (mode === "collaborative" && !reply.writable)) &&
+      {!pending && !reply && (mode === "collaborative" || mode === "copilot") && <>
+        <label><input type="checkbox" checked={!!lens} onChange={e => {
+          setInstruction("");
+          setLens(e.target.checked ? emptyLens : undefined);
+        }} /> Character perspective</label>
+        {lens && <Speaker id={id} chapterId={chapterId} revision={revision} lens={lens} change={setLens} />}
+      </>}
+      {!lens && !pending && (!reply || (mode === "collaborative" && !reply.writable)) &&
         <textarea className={control + " w-full"} aria-label="Writing instructions" placeholder="Optional direction or question"
           rows={2} value={instruction} maxLength={2000} onChange={e => setInstruction(e.target.value)} />}
       <div className="flex flex-wrap items-center gap-2">
-        {!pending && (!reply || (mode === "collaborative" && !reply.writable)) && <>
-          <button className={action} disabled={stale || words < 10 || words > 2000} onClick={() => void start()}>{commands[mode]}</button>
-          {mode === "collaborative" && <button className={action} disabled={stale || words < 10 || words > 2000} onClick={() => void start(true)}>Propose rewrite</button>}
+        {!pending && (!reply || (!lens && mode === "collaborative" && !reply.writable)) && <>
+          <button className={action} disabled={stale || words < 10 || words > 2000 ||
+            (!!lens && (!lens.event || !lens.speaker.trim() || !lens.listener.trim()))} onClick={() => void start()}>
+            {lens ? mode === "copilot" ? "Suggest dialogue" : "Check dialogue" : commands[mode]}</button>
+          {!lens && mode === "collaborative" && <button className={action} disabled={stale || words < 10 || words > 2000} onClick={() => void start(true)}>Propose rewrite</button>}
         </>}
         {reply?.writable && <button className={action} disabled={stale} onClick={() => void accept()}>Accept change</button>}
         {(pending || reply || anchor) && <button className={control} onClick={close}>{pending ? "Cancel preview" :

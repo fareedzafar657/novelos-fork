@@ -19,6 +19,7 @@ SUITE = [
     "tests/api/test_writing_modes.py",
     "tests/api/test_director.py",
     "tests/api/test_span_origins.py",
+    "tests/continuity/test_character_state.py",
     "tests/continuity/test_world_events.py",
     "tests/api/test_reference_boundaries.py",
     "tests/api/test_workspace_upgrade.py",

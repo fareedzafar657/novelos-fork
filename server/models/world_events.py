@@ -16,6 +16,8 @@ class WorldTimeline(SQLModel, table=True):
     variant: str
     revision: int
     data: dict = json_field()
+    perspectives: dict = json_field()
+    perspective_revision: int = 0
 
 
 def clock(value: str) -> datetime:
