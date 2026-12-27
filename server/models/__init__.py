@@ -32,6 +32,7 @@ from .studio import (
 from .universe_schema import UniverseRuleSet, UniverseSnapshot
 from .universes import Universe, UniverseMembership, UniverseRelease
 from .usage import DispatchAttempt, DispatchConfig
+from .world_events import WorldTimeline
 
 __all__ = [
     "Agent",
@@ -82,6 +83,7 @@ __all__ = [
     "VisualReview",
     "VoiceProfile",
     "VoiceSample",
+    "WorldTimeline",
 ]
 from .audio_extra import AudioCast, AudioTrack, Pronunciation  # noqa: F401
 from .beta_extra import BetaComment, BetaProgress, BetaReader, BetaRound  # noqa: F401

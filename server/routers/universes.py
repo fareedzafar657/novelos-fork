@@ -13,6 +13,7 @@ from .. import events
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Project, Universe, UniverseMembership, UniverseRelease
 from ..models.universe_schema import Structure, UniverseRuleSet, UniverseSnapshot
+from ..models.world_events import WorldTemplate
 from ..services import release_review
 from ..services.schema_changes import compile_structure
 from .projects import get_project
@@ -43,6 +44,7 @@ class Template(Input):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
     structure: Structure | None = None
+    world: WorldTemplate | None = None
     aliases: list[Alias] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode="after")

@@ -60,7 +60,7 @@ def test_classes_agree_with_restore_order():
         "storyrecord", "storypolicy",
         "bookreview", "evidenceclaim", "evidencemanifest", "reviewpolicy",
         "languageprofile", "translation",
-        "directorplan", "readingshelf", "visualreview", "sourceasset", "sourcepreview", "sourcereceipt",
+        "worldtimeline", "directorplan", "readingshelf", "visualreview", "sourceasset", "sourcepreview", "sourcereceipt",
         "universe", "universerelease", "universemembership", "universesnapshot", "universeruleset",
     }
     assert not local & in_order

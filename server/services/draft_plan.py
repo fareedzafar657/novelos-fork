@@ -14,7 +14,7 @@ from sqlmodel import Session, col, select
 
 from ..agents import outline
 from ..models import Chapter, CodexEntry, DirectorPlan
-from . import continuity, review_policy
+from . import chronology, continuity, review_policy
 from . import writing_modes as wm
 
 
@@ -108,7 +108,8 @@ def findings(s: Session, ch: Chapter, state: dict) -> list[dict]:
                     }
                 )
     if done < len(plan["units"]):
-        for f in continuity.continuity_findings(s, ch.project_id, ch.number, persist=False):
+        checks = continuity.continuity_findings(s, ch.project_id, ch.number, persist=False)
+        for f in checks + chronology.director_checks(s, ch):
             severity = f["severity"]
             confidence = "high" if f.get("spans") or severity == "critical" else "review"
             blocking = severity == "critical" or (
