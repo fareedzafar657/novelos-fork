@@ -29,6 +29,7 @@ from ..models import Connection, Memory
 from ..models.base import now
 from ..services import access, story_evidence
 from ..services import dispatch_policy as dispatch
+from ..services.memory_terms import RELATED_WEIGHT, related_terms
 
 KINDS = ("fact", "decision", "preference", "episode", "summary", "style", "research", "reflection")
 MAX_CANDIDATES = 500
@@ -172,18 +173,19 @@ def score_memories(cands: list[Memory], query: str, chapter: int | None = None,
     n = len(docs) or 1
     avg_len = (sum(sum(d.values()) for d in docs) / n) or 1.0
     df: Counter[str] = Counter()
-    for d in docs:
-        df.update(set(d) & q)
+    related = [related_terms(q, d.keys()) for d in docs]
+    for d, extra in zip(docs, related, strict=True):
+        df.update((set(d) & q) | extra)
     k1, b = 1.2, 0.75
     raw = []
-    for d in docs:
+    for d, extra in zip(docs, related, strict=True):
         dl = sum(d.values()) or 1
         s = 0.0
-        for t in q:
-            tf = d.get(t, 0)
-            if tf:
-                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-                s += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avg_len))
+        for t in sorted((q & d.keys()) | extra):
+            tf = d.get(t, 1)
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+            weight = RELATED_WEIGHT if t in extra else 1.0
+            s += weight * idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avg_len))
         raw.append(s)
     top = max(raw) if raw and max(raw) > 0 else 1.0
     t_now = now()

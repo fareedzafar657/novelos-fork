@@ -12,6 +12,6 @@ def test_temporal_memory_scores_as_of_recall_without_leaks():
     assert s["questions"] == len(result["rows"]) and s["retcons"] == 4
     assert s["leaks"] == 0  # no recalled fact is outside its valid window
     assert s["exact match (lexical)"] == 1.0  # retcons answer correctly when the question shares words
-    assert 0.0 <= s["exact match (paraphrase)"] <= 1.0
-    assert s["hit@3"] >= s["exact match"]
+    assert s["exact match (paraphrase)"] == 1.0
+    assert s["hit@3"] == s["exact match"] == 1.0
     assert result["calls"]["count"] == 0  # retrieval only: no model calls

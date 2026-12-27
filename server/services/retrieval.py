@@ -18,6 +18,7 @@ from . import access
 from . import localization as loc
 from . import release_review as rr
 from . import story_evidence as story
+from .memory_terms import RELATED_WEIGHT, related_terms
 
 Kind = Literal["memory", "library"]
 
@@ -164,9 +165,14 @@ def tokens(value: str) -> set[str]:
 def lexical(docs: list[Document], query: str) -> dict[str, float]:
     wanted = tokens(query)
     bags = {d.key: tokens(" ".join((d.body, *d.aliases))) for d in docs}
-    freq = Counter(t for bag in bags.values() for t in bag & wanted)
-    return {k: sum(math.log1p(len(docs) / freq[t]) for t in sorted(bag & wanted)) / (1 + len(bag) / 60)
-            for k, bag in bags.items() if bag & wanted}
+    related = {d.key: related_terms(wanted, bags[d.key]) if d.kind == "memory" else set() for d in docs}
+    matches = {k: (bag & wanted) | related[k] for k, bag in bags.items()}
+    freq = Counter(t for terms in matches.values() for t in terms)
+    return {
+        k: sum(math.log1p(len(docs) / freq[t]) * (RELATED_WEIGHT if t in related[k] else 1.0)
+               for t in sorted(terms)) / (1 + len(bags[k]) / 60)
+        for k, terms in matches.items() if terms
+    }
 
 
 def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vector: list) -> dict[str, float]:

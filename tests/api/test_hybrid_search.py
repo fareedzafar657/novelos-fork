@@ -288,3 +288,41 @@ def test_agent_recall_uses_active_profile_and_rechecks_before_dispatch(client, i
 def test_invalid_embeddings_are_not_activated(bad):
     with pytest.raises(ValueError):
         retrieval.normalized(bad, 3)
+
+
+def test_attribute_recall_when_index_falls_back(client, indexed, monkeypatch):
+    url, tick = indexed
+    build(client, url)
+    tick()
+    assert status(client, url)[0]["status"] == "active"
+    add(client, url, "The banner was silk.", chapter=1)
+    add(client, url, "The flag was torn.", chapter=1)
+    add(client, url, "The flag was made of cotton.", chapter=4)
+    monkeypatch.setattr(retrieval, "encode", lambda *a, **kw: (_ for _ in ()).throw(ValueError()))
+    query = "What material was the flag?"
+    result = search(client, url, query, chapter=2)
+    assert result["coverage"]["memory"] == "unavailable"
+    assert result["fallback"] and result["hits"][0]["text"] == "The banner was silk."
+    rows = ok(client.post(url + "/memory/recall", json={"query": query, "k": 3, "as_of": 2}))
+    assert rows[0]["content"] == "The banner was silk."
+    assert "cotton" not in str(rows)
+
+
+def test_related_terms_need_a_subject_and_leave_literal_matches_first():
+    docs = [retrieval.Document("exact", "memory", "The ship is gold.", "fact"),
+            retrieval.Document("related", "memory", "The boat is gold.", "fact"),
+            retrieval.Document("other", "memory", "The house is gold.", "fact"),
+            retrieval.Document("library", "library", "The boat is gold.", "verified")]
+    scores = retrieval.lexical(docs, "What colour is the ship?")
+    assert set(scores) == {"exact", "related"}
+    assert scores["exact"] > scores["related"]
+    assert not retrieval.lexical(docs, "What hue is the tower?")
+    assert not retrieval.lexical(docs, "What hue?")
+    assert set(retrieval.lexical(docs, "ship")) == {"exact"}
+
+
+def test_attribute_breaks_a_tie_for_a_subject_outside_the_vocabulary():
+    docs = [retrieval.Document("a", "memory", "The locket is missing.", "fact"),
+            retrieval.Document("b", "memory", "The locket is oval.", "fact")]
+    scores = retrieval.lexical(docs, "What shape is the locket?")
+    assert scores["b"] > scores["a"]
