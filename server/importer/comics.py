@@ -64,6 +64,15 @@ def _archive(data: bytes, ext: str):
     if not data.startswith(b"Rar!\x1a\x07"):
         raise Refused("Expected a RAR comic archive.")
     if os.name == "nt":
+        # Windows tar can list RAR5 files it cannot actually decompress.
+        # WinRAR normally installs its decoder outside PATH.
+        for env in ("ProgramFiles", "ProgramFiles(x86)"):
+            folder = os.environ.get(env)
+            if folder and Path(folder).is_absolute():
+                decoder = Path(folder) / "WinRAR" / "UnRAR.exe"
+                if decoder.is_file():
+                    rarfile.UNRAR_TOOL = str(decoder)
+                    break
         rarfile.BSDTAR_TOOL = "tar.exe"
     return rarfile.RarFile(io.BytesIO(data), errors="strict")
 

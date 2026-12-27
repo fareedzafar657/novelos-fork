@@ -103,6 +103,10 @@ def preview(data: bytes, name: str, visual: dict | None = None) -> dict:
         raise Refused("Choose a file with a supported extension.")
     env = {k: v for k, v in os.environ.items()
            if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LANG", "HOME", "USERPROFILE"}}
+    if os.name == "nt" and ext == ".cbr":
+        for key in ("ProgramFiles", "ProgramFiles(x86)"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     args = [sys.executable, "-m", "server.importer.source_adapters", ext]
     if visual:
         args.append(json.dumps(visual))

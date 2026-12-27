@@ -72,6 +72,12 @@ def register(metadata: str = Form(), confirmation: str = Form(), file: UploadFil
                 s.add(SourceAsset(digest=identity, content=content))
                 s.flush()
             row.asset = identity
+        # A batch can lose the response after commit. After a fresh preview,
+        # reuse an identical receipt without merging editions or grants.
+        if review["duplicates"]:
+            for existing in store.inventory(s, scope):
+                if existing.fingerprint == identity and existing.details == row.details:
+                    return receipt(existing)
         s.add(row)
         s.flush()
         result = receipt(row)

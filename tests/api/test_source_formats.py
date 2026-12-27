@@ -2,8 +2,12 @@
 
 import hashlib
 import io
+import os
+import shutil
 import struct
+import subprocess
 import zipfile
+from pathlib import Path
 from zlib import crc32
 
 import httpx
@@ -76,6 +80,28 @@ def test_comic_order_paths_and_unavailable_decoder(monkeypatch):
     monkeypatch.setattr(rarfile, "RarFile", missing)
     with pytest.raises(Refused, match="Missing CBR"):
         adapters.decode(rar(), ".cbr")
+
+
+def test_compressed_rar5_with_installed_compressor(tmp_path):
+    rar = shutil.which("rar")
+    if not rar and os.name == "nt":
+        for key in ("ProgramFiles", "ProgramFiles(x86)"):
+            folder = os.environ.get(key)
+            if folder and Path(folder).is_absolute() and (Path(folder) / "WinRAR/Rar.exe").is_file():
+                rar = str(Path(folder) / "WinRAR/Rar.exe")
+                break
+    if not rar:
+        pytest.skip("RAR compressor required for the compressed CBR integration check")
+    for number in (10, 2):
+        Image.new("RGB", (120 + number, 180), "blue").save(tmp_path / f"{number}.bmp")
+    subprocess.run([rar, "a", "-idq", "-ma5", "-m4", "-ep", "pages.rar", "10.bmp", "2.bmp"],
+                   cwd=tmp_path, timeout=30, check=True)
+    path = tmp_path / "pages.rar"
+    with rarfile.RarFile(path) as archive:
+        assert all(item.compress_type != rarfile.RAR_M0 and item.compress_size < item.file_size
+                   for item in archive.infolist())
+    units = adapters.preview(path.read_bytes(), "pages.cbr")["units"]
+    assert [(u["locator"], u["width"]) for u in units] == [("2.bmp", 122), ("10.bmp", 130)]
 
 
 def test_pdf_text_and_scan():
@@ -186,3 +212,15 @@ def test_wiki_confirmed_and_pinned(client, project, monkeypatch):
         assert response.is_success and "Fact" in response.text and "ignore me" not in response.text
     client.post(route, json={}).raise_for_status()
     assert calls.count("/wiki") == 2
+    # Updating the source needs a new pinned receipt. Reopening the old one stays offline.
+    revision = "2"
+    updated = dict(data, previous=key, revision=revision, url=url.replace("oldid=1", "oldid=2"))
+    new_key = register(client, root, updated).json()["id"]
+    assert new_key != key
+    second = client.post(f"{root}/{new_key}/extract", json={"fetch": True}).json()
+    assert second["units"][0]["locator"] == "Revision 2"
+    assert client.post(route, json={}).json()["units"][0]["locator"] == "Revision 1"
+    assert calls[-2:] == ["/robots.txt", "/wiki"] and calls.count("/wiki") == 3
+    for extra in ("&action=history", "&list=allpages", "&oldid=1"):
+        assert client.post(root + "/preview", json=dict(data, url=url + extra)).status_code == 422
+    assert calls.count("/wiki") == 3

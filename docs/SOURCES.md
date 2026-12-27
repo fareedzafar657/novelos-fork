@@ -17,7 +17,7 @@ Register an individual item or use **Register multiple files** for a group with 
 - **Managed copy** requires permission to retain the file. The browser computes SHA-256 locally on localhost or HTTPS. Preview sends metadata and the fingerprint. Confirmation checks the selected file and stores its exact bytes in the workspace database. The limit is 25 MiB per file.
 - **External file** requires inspection permission. Set `NOVEL_OS_SOURCE_ROOT` on the server to a dedicated, trusted source folder outside the studio data directory. Leave it unset to disable external files. Enter a relative path such as `guides/edition-2.pdf`. Use forward slashes and regular files without links. Preview and confirmation read at most 25 MiB plus one byte to verify the file. **Check location** reports available, missing or changed. For a moved file, supply its new relative path and use **Verify and relink**. Only an exact match relinks. Register changed content separately.
 
-Preview checks for the same content, URL or manual citation within that purpose and owner. Cancel discards the proposed registration. A changed preview requires fresh review. Confirmation returns a receipt. Permission flags record permitted operations only. Registration never fetches, parses, indexes, sends to a provider or approves claims.
+Preview checks for the same content, URL or manual citation within that purpose and owner. Cancel discards the proposed registration. A changed preview requires fresh review. Confirmation returns a receipt. Repeating the same registration after a fresh preview returns the existing receipt when the owner, content, metadata and permissions match exactly. A different edition, revision or grant gets its own receipt. Permission flags record permitted operations only. Registration never fetches, parses, indexes, sends to a provider or approves claims.
 
 ## Process selected sources
 
@@ -32,7 +32,7 @@ Registration and extraction are separate actions. Use **Library candidate** or *
 | TXT, Markdown, DOCX, EPUB | Existing chapter readers return titles, text and warnings without creating a book. |
 | PDF | Page order, page thumbnails and available text. Pages without text are flagged for OCR. Check mixed pages visually. |
 | PNG, JPEG, WebP, BMP, single-frame TIFF | Image preview with a visual review flag. |
-| CBZ, CBR | Natural filename order and individual page thumbnails. Compressed RAR members may require UnRAR, 7-Zip or bsdtar on the server PATH. Use single-volume unencrypted archives. |
+| CBZ, CBR | Natural filename order and individual page thumbnails. On Windows the decoder also looks for UnRAR in the standard WinRAR installation folders. Otherwise provide UnRAR, 7-Zip or bsdtar on the server PATH. Some versions of Windows tar list compressed pages but cannot read them. Use single-volume unencrypted archives. |
 | UTF-8 CSV and TSV, XLSX | Row and cell coordinates, header and footnote rows, units and number formats. Formulas remain text. No macros, formula calculation, spreadsheet comments or layout reproduction. |
 | Wiki revision | Choose Wiki and Wiki revision storage, grant fetch, retention and extraction, and specify a numeric revision with a matching permanent HTTPS link such as `https://example.org/wiki/Guide?oldid=42`. An optional title query parameter is supported. Confirm the host before capture. |
 
