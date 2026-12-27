@@ -28,7 +28,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access, retention, story_evidence, writing_modes
+from ..services import access, draft_plan, retention, story_evidence, writing_modes
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
@@ -183,6 +183,11 @@ def read_chapter(project_id: str, n: int, session: Session = Depends(get_session
 
 
 WRITING = P + "/chapters/{n}/writing"
+
+
+@router.post(WRITING + "/plan", dependencies=[Depends(private)])
+def director_plan(project_id: str, n: int, body: draft_plan.Request, session: Session = Depends(get_session)):
+    return draft_plan.execute(session, project_id, n, body)
 
 
 @router.post(WRITING + "/enter", dependencies=[Depends(private)])

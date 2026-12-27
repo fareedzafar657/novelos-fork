@@ -1,0 +1,38 @@
+import { expect, test } from "@playwright/test";
+import { createBook, getChapter } from "./helpers";
+
+test("Director reviews alternate outlines and keeps accepted beats across reloads", async ({ request, page }) => {
+  const id = await createBook(request, "Director review");
+  const text = "A bridge spanned the river.";
+  const res = await request.post(`/api/projects/${id}/chapters`, { data: { text, beats: ["Lesson", "Exam"] } });
+  expect(res.ok()).toBeTruthy();
+  await page.goto(`/p/${id}/write/1`);
+  const mode = page.getByLabel("Writing mode");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await mode.selectOption("director");
+  await page.getByText(/Build an outline/).click();
+  await page.getByText("Prerequisites and Codex facts").last().click();
+  await page.getByLabel("Requires b1").check();
+  await button("Move beat 2 up").click();
+  await button("Save alternative").click();
+  await expect(page.getByText(/Missing earlier prerequisite/)).toBeVisible();
+  await expect(button("Approve exception")).toBeDisabled();
+  await button("Move beat 1 down").click();
+  await page.getByLabel("Approve separately before this beat").last().check();
+  await button("Save alternative").click();
+  await page.getByLabel("Compare version").selectOption("1");
+  await expect(page.getByText(/1\. Exam/)).toBeVisible();
+  await button("Approve checkpoint").click();
+  await button("Draft next beat").click();
+  await expect(page.getByRole("region", { name: "Director preview" })).toBeVisible();
+  expect((await getChapter(request, id, 1)).text).toBe(text);
+  await button("Accept and append").click();
+  await expect(page.getByText(/1 of 2 accepted/)).toBeVisible();
+  const saved = await getChapter(request, id, 1);
+  expect(saved.text.startsWith(text + "\n\n")).toBeTruthy();
+  await page.reload();
+  await mode.selectOption("director");
+  await expect(page.getByText(/1 of 2 accepted/)).toBeVisible();
+  await expect(button("Draft next beat")).toBeDisabled();
+  expect((await getChapter(request, id, 1)).text).toBe(saved.text);
+});

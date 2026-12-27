@@ -51,6 +51,14 @@ class Chapter(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=now)
 
 
+class DirectorPlan(SQLModel, table=True):
+    """Book-private outline history, approvals and accepted unit cursor."""
+
+    chapter_id: str = Field(primary_key=True, foreign_key="chapter.id", ondelete="CASCADE")
+    serial: int = 0
+    state: dict = json_field()
+
+
 class ChapterVersion(SQLModel, table=True):
     """Immutable history: every agent pass and every manual snapshot."""
 

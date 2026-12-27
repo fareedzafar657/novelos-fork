@@ -2,6 +2,7 @@
 
 import type { Editor, JSONContent } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
+import { PlanReview } from "./plan-review";
 import { api } from "@/lib/api";
 import type { Chapter } from "@/lib/api/book";
 import { friendlyError } from "@/lib/errors";
@@ -57,6 +58,8 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
 }) {
   const base = `/projects/${id}/chapters/${number}/writing`;
   const { mode, protected: guard } = options;
+  const [planned, setPlanned] = useState(false);
+  const quick = mode !== "director" || !planned;
   const [instruction, setInstruction] = useState("");
   const [pending, setPending] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -95,6 +98,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
       await api.post(base + "/enter", { mode: next, chapter_id: chapterId });
       if (editor.isDestroyed) return;
       close();
+      setPlanned(false);
       change({ ...options, mode: next });
     } catch (error) { setProblem(friendlyError(error)); }
     finally { setBusy(false); }
@@ -167,9 +171,9 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
       </select></label>
       {mode === "manual" ? <label><input type="checkbox" checked={!!options.checks}
         onChange={e => change({ ...options, checks: e.target.checked })} /> Show continuity checks</label> :
-        <label>Target words <input className={control + " w-20"} type="number" min={10} max={2000}
+        quick && <label>Target words <input className={control + " w-20"} type="number" min={10} max={2000}
           value={words || ""} disabled={pending} onChange={e => change({ ...options, words: { ...options.words, [mode]: Number(e.target.value) } })} /></label>}
-      {["director", "revision", "brainstorming"].includes(mode) &&
+      {quick && ["director", "revision", "brainstorming"].includes(mode) &&
         <label><input type="checkbox" disabled={!!anchor} checked={whole}
           onChange={e => change({ ...options, whole: { ...options.whole, [mode]: e.target.checked } })} /> Whole chapter</label>}
       {guard ? <button className={control} onClick={() => change({ ...options, protected: undefined })} disabled={!!anchor}>
@@ -181,7 +185,9 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
           } catch (error) { setProblem(friendlyError(error)); }
         }}>Protect selection</button>}
     </div>
-    {mode !== "manual" && <>
+    {mode === "director" && !pending && !reply && <PlanReview base={base} editor={editor} revision={revision}
+      ready={ready} chapterId={chapterId} options={options} change={change} onApplied={onApplied} onActive={setPlanned} />}
+    {quick && mode !== "manual" && <>
       <p>{mode === "brainstorming" ? "Temporary ideas only. Leaving this mode discards them." :
         mode === "director" ? "Uses the saved synopsis and beats from Plan." :
         scope === "cursor" ? "Place the cursor where new prose should begin." :

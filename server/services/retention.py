@@ -23,6 +23,7 @@ from ..models import (
     ChapterVersion,
     CodexEntry,
     CoverDesign,
+    DirectorPlan,
     DispatchAttempt,
     DispatchConfig,
     LanguageProfile,
@@ -99,6 +100,7 @@ def preserve_scenes(s: Session, c: Chapter, new_text: str) -> None:
 
 
 def archive_chapter(s: Session, c: Chapter) -> None:
+    plan = s.get(DirectorPlan, c.id)
     versions = s.exec(select(ChapterVersion).where(ChapterVersion.chapter_id == c.id)).all()
     decisions = s.exec(select(VersionDecision).where(col(VersionDecision.version_id).in_(
         [v.id for v in versions]))).all()
@@ -106,6 +108,7 @@ def archive_chapter(s: Session, c: Chapter) -> None:
     tracks = s.exec(select(AudioTrack).where(AudioTrack.project_id == c.project_id, AudioTrack.chapter == c.number)).all()
     record(s, c.project_id, "chapter", {
         "title": c.title, "chapter": c.model_dump(mode="json"),
+        "director": plan.model_dump(mode="json") if plan else None,
         "versions": [v.model_dump(mode="json") for v in versions],
         "decisions": [v.model_dump(mode="json") for v in decisions],
         "threads": [t.id for t in threads], "tracks": [t.id for t in tracks],
@@ -157,7 +160,7 @@ def archive_media(s: Session, m: Media) -> None:
 def _project_rows(s: Session, pid: str) -> dict:
     """Follow ownership, never secondary references or instance settings."""
     parents = {"betareader": "round_id", "betacomment": "round_id", "betaprogress": "reader_id",
-               "chapterversion": "chapter_id", "message": "thread_id", "researchsource": "task_id"}
+               "directorplan": "chapter_id", "chapterversion": "chapter_id", "message": "thread_id", "researchsource": "task_id"}
     rows: dict = {}
     for table in SQLModel.metadata.sorted_tables:
         name = table.name
@@ -219,6 +222,13 @@ def archive_project(s: Session, project: Project) -> None:
     _commit_move(s, src, _directory(item.id, True), src.exists())
 
 
+def _reset_plan(data: dict) -> dict:
+    # Restored history is readable, but old reservations and approvals are not reusable.
+    state = data["state"]
+    return {**data, "serial": data["serial"] + 1,
+            "state": {**state, "pending": "", "base": -1, "through": state["done"], "allowed": ""}}
+
+
 def _restore_project(s: Session, item: RetentionRecord) -> None:
     pid = item.project_id
     rows = item.payload["rows"]
@@ -238,6 +248,8 @@ def _restore_project(s: Session, item: RetentionRecord) -> None:
                 data["status"] = "closed"
             elif table.name == "agent":
                 data.update(autonomy="ask", grants={})
+            elif table.name == "directorplan":
+                data = _reset_plan(data)
             elif table.name == "chapter":
                 data.update(revision=data["revision"] + 1, last_write=None)
             s.execute(table.insert().values(**data))
@@ -294,6 +306,8 @@ def restore(s: Session, item: RetentionRecord, scene: int | None) -> dict:
     s.add(c)
     s.flush()
     if scene is None:
+        if payload.get("director"):
+            s.add(DirectorPlan.model_validate(_reset_plan(payload["director"])))
         s.add_all(ChapterVersion.model_validate(v) for v in payload["versions"])
         s.flush()
         for decision in payload["decisions"]:
