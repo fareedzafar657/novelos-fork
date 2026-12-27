@@ -13,7 +13,13 @@ Open **Settings → Connections → Search and embedding indexes** and select a 
 
 For main-branch narrator searches with at least 1,000 visible memories, PostgreSQL can select candidates before Python ranks them. The search still counts the full visible corpus for lexical scoring. It retains potential literal and indirect matches, including all non-ASCII passages for Unicode normalization. For indexed memories it computes exact pgvector distances against current eligible content, keeping up to 120 distinct fingerprints and the matching memory IDs. A changed set of visible row versions requires a retry (HTTP 409).
 
-Protected books, books with memories linked to story records, other perspectives and branches, and detailed evaluation traces use the full visibility and ranking path. Library facts still go through release checks. Broad queries and predominantly non-ASCII books may still require scoring most passages. No migration, index rebuild or result cache is required. Sort memory settings apply only inside the search savepoints.
+Protected books, books with memories linked to story records, other perspectives and branches, and detailed evaluation traces use the full visibility and ranking path. Library facts still go through release checks. Broad queries and predominantly non-ASCII books may still require scoring most passages. No migration or index rebuild is required. Sort memory settings apply only inside the search savepoints.
+
+### Repeated searches
+
+On PostgreSQL 13+ primaries, each pooled connection may reuse one scope summary and one exact vector shortlist for up to 60 seconds. Reuse requires the same book, agent, chapter, database role, schema context and PostgreSQL visibility snapshot. Reusing scores also requires the same generation and freshly encoded vector. Each search checks eligibility, reruns lexical filtering, reads current passages and ranks results. A write in the current transaction disables reuse. A change in the snapshot during lookup triggers the full memory version check before returning.
+
+The entry holds digests, counts, coverage and at most 256 memory IDs with scores. It contains no passage text, query text or raw vectors. A different connection, a new vector or even an unrelated committed transaction can cause a fresh exact scan. Measure first searches and repeated searches separately. Heavy writes and distinct queries can still encounter the cost of full distance scoring.
 
 ## Optional semantic search
 

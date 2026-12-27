@@ -1,11 +1,13 @@
-"""Request-local candidate selection for large PostgreSQL memory searches.
+"""Scoped candidate selection for large PostgreSQL memory searches.
 
-No persistent projection or query cache. The general path remains authoritative
+Only a short-lived connection-local shortlist. The general path remains authoritative
 for protected books, story bindings, non-main perspectives and evaluation traces.
 """
 
+import hashlib
 import json
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 
 from sqlalchemy import text
 from sqlmodel import Session
@@ -78,14 +80,48 @@ def _snapshot(s: Session, params: dict):
     return row
 
 
+# One entry per physical connection. A snapshot includes the in-progress
+# transaction list as well as xmin/xmax. Never reuse across a local write:
+# a transaction can see its own changes without a change to its snapshot.
+_VIEW = text("""
+    SELECT pg_current_snapshot()::text, current_user, current_schemas(true),
+           'memory'::regclass::oid, 'indexvector'::regclass::oid
+     WHERE pg_current_xact_id_if_assigned() IS NULL AND NOT pg_is_in_recovery()
+""")
+_SLOT = "novelos.memory_shortlist"
+
+
+def _view(s: Session, params: dict) -> bytes | None:
+    if s.get_bind().dialect.server_version_info < (13,):
+        return None
+    row = s.execute(_VIEW).first()
+    if row is None:
+        return None
+    return hashlib.sha256(json.dumps([params, list(row)]).encode()).digest()
+
+
+@dataclass(frozen=True)
+class _Recent:
+    view: bytes
+    expires: float
+    summary: tuple
+    vector_key: bytes | None = None
+    matches: tuple = ()
+    coverage: str = ""
+
+
 @dataclass
 class Scope:
     params: dict
     count: int
     eligible: bool
     marker: bytes
+    recent: _Recent | None = None
 
     def unchanged(self, s: Session) -> bool:
+        if self.recent and self.recent.view == _view(s, self.params):
+            s.connection().info[_SLOT] = self.recent
+            return True
         return _snapshot(s, self.params) == (self.count, self.eligible, self.marker)
 
     def present(self, s: Session, gid: str) -> bool:
@@ -93,6 +129,11 @@ class Scope:
 
     def nearest(self, s: Session, gid: str, vector: list) -> tuple[dict, str]:
         params = {**self.params, "gid": gid, "vector": json.dumps(vector)}
+        vector_key = hashlib.sha256(json.dumps([gid, vector]).encode()).digest()
+        recent = self.recent
+        if (recent and vector_key == recent.vector_key and recent.expires > time.monotonic()
+                and recent.view == _view(s, self.params)):
+            return dict(recent.matches), recent.coverage
         # Imports can be severely underestimated. Avoid one random index
         # probe per hash and give this sort a bounded memory allowance.
         # Roll back this read-only savepoint to restore the transaction settings.
@@ -109,7 +150,10 @@ class Scope:
         if not rows:
             return {}, "awaiting refresh"
         scores = {key: float(score) for _, ids, score in rows[:120] for key in ids}
-        return scores, "partial" if partial else "ready"
+        coverage = "partial" if partial else "ready"
+        if recent and len(scores) <= 256 and all(len(k) <= 128 for k in scores):
+            self.recent = replace(recent, vector_key=vector_key, matches=tuple(scores.items()), coverage=coverage)
+        return scores, coverage
 
     def candidates(self, s: Session, wanted: set[str], scored: dict):
         # ASCII lowercasing is exact under C. Never prune Unicode text on
@@ -138,5 +182,11 @@ def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None
     probe = text(f"SELECT 1 FROM memory m WHERE {_SCOPE} OFFSET 999 LIMIT 1")  # noqa: S608
     if not s.scalar(probe, params):
         return None
-    snapshot = Scope(params, *_snapshot(s, params))
+    view = _view(s, params)
+    recent = s.connection().info.get(_SLOT)
+    if recent and recent.view == view and recent.expires > time.monotonic():
+        return Scope(params, *recent.summary, recent)
+    summary = tuple(_snapshot(s, params))
+    recent = _Recent(view, time.monotonic() + 60, summary) if view else None
+    snapshot = Scope(params, *summary, recent)
     return snapshot if snapshot.count else None

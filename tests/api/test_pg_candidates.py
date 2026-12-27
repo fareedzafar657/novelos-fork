@@ -1,5 +1,6 @@
 """Check the PostgreSQL shortlist against the exhaustive, traced ranking path."""
 import os
+from dataclasses import replace
 
 import pytest
 from sqlalchemy import text
@@ -127,6 +128,7 @@ def test_candidate_changes_and_protected_fallback(client, large, monkeypatch):
     client.post(url + "/access/protect").raise_for_status()
     assert not search(client, url, "Replaced")["hits"]
 
+
 def test_selective_search_avoids_full_materialization(large, monkeypatch):
     pid, _ = large
     original = retrieval.rank
@@ -142,3 +144,87 @@ def test_selective_search_avoids_full_materialization(large, monkeypatch):
         result = retrieval.search(s, pid, retrieval.Query(query="Moonstone", kind="memory"))
         assert result["coverage"]["memory"] == "ready"
         assert result["hits"][0]["text"] == "Moonstone lighthouse"
+
+
+def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
+    pid, _ = large
+    calls = []
+    encoded = []
+    vector = [1.0, 0.0, 0.0]
+
+    def encode(*args, **kwargs):
+        encoded.append(True)
+        return vector.copy()
+
+    original = pg_candidates._NEAREST
+    execute = Session.execute
+
+    def count(self, statement, *args, **kwargs):
+        if statement is original:
+            calls.append(True)
+        return execute(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "encode", encode)
+    monkeypatch.setattr(Session, "execute", count)
+    q = retrieval.Query(query="Moonstone", kind="memory")
+    with Session(engine()) as s:
+        first = retrieval.search(s, pid, q)
+        assert first["coverage"]["memory"] == "ready"
+        assert retrieval.search(s, pid, q) == first
+        assert len(calls) == 1 and len(encoded) == 2
+        entry = s.connection().info[pg_candidates._SLOT]
+        assert "Moonstone" not in repr(entry)
+        assert 0 < len(entry.matches) <= 256
+        assert retrieval.search(s, pid, q.model_copy(update={"chapter": 4})) == first
+        assert len(calls) == 2
+        vector[:] = [0.0, 1.0, 0.0]
+        retrieval.search(s, pid, q.model_copy(update={"chapter": 4}))
+        assert len(calls) == 3
+        vector[:] = [1.0, 0.0, 0.0]
+        assert retrieval.search(s, pid, q) == first
+        # A separate committed vector edit leaves every memory version intact.
+        with Session(engine()) as writer:
+            writer.execute(text("""DELETE FROM indexvector WHERE project_id=:pid
+                                   AND "values"::text='[1,0,0]'"""), {"pid": pid})
+            writer.commit()
+        result = retrieval.search(s, pid, q)
+        assert result["coverage"]["memory"] == "partial"
+        assert len(calls) == 5
+        s.execute(text("UPDATE memory SET content='Gone' WHERE id='1100' AND project_id=:pid"), {"pid": pid})
+        assert pg_candidates._view(s, {}) is None
+        assert "Moonstone lighthouse" not in str(retrieval.search(s, pid, q))
+        assert len(calls) == 6
+
+
+def test_shortlist_expiry_generation_and_edit_during_warm_lookup(large, monkeypatch):
+    pid, _ = large
+    q = retrieval.Query(query="Moonstone", kind="memory")
+    with Session(engine()) as s:
+        assert retrieval.search(s, pid, q)["hits"]
+        info = s.connection().info
+        entry = info[pg_candidates._SLOT]
+        scope = pg_candidates.scope(s, pid, "", None)
+        assert scope.recent is entry
+        assert scope.nearest(s, "different-generation", [1.0, 0.0, 0.0]) == ({}, "awaiting refresh")
+        # A committed transaction outside this scope conservatively invalidates
+        # the shortlist even when no memory or vector has changed.
+        with Session(engine()) as other:
+            other.execute(text("SELECT pg_current_xact_id()"))
+            other.commit()
+        assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
+        assert retrieval.search(s, pid, q)["hits"]
+        info[pg_candidates._SLOT] = replace(info[pg_candidates._SLOT], expires=0)
+        assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
+        assert retrieval.search(s, pid, q)["hits"]
+
+        def edit(*args, **kwargs):
+            with Session(engine()) as writer:
+                writer.execute(text("DELETE FROM memory WHERE project_id=:pid AND id='1100'"), {"pid": pid})
+                writer.commit()
+            return [1.0, 0.0, 0.0]
+
+        monkeypatch.setattr(retrieval, "encode", edit)
+        with pytest.raises(retrieval.HTTPException) as error:
+            retrieval.search(s, pid, q)
+        assert error.value.status_code == 409
+        assert not retrieval.search(s, pid, q.model_copy(update={"mode": "lexical"}))["hits"]
