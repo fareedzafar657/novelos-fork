@@ -1,0 +1,31 @@
+import { expect, test } from "@playwright/test";
+import { createBook } from "./helpers";
+
+test("separate review rules, dialogue labels and partial coverage", async ({ page, request }) => {
+  page.setDefaultTimeout(30_000);
+  const id = await createBook(request, "Review controls");
+  await request.post(`/api/projects/${id}/chapters`, { data: { text: '"As you know, the tide turns at noon."' } });
+  await page.goto(`/p/${id}/continuity`);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Manuscript review").click();
+  await page.getByRole("checkbox", { name: /^pacing$/i }).uncheck();
+  await page.getByRole("checkbox", { name: "dialogue scene" }).check();
+  await button("Label dialogue").click();
+  await page.getByLabel("speaker", { exact: true }).fill("Kai");
+  await page.getByLabel("listener", { exact: true }).fill("Lee");
+  await page.getByLabel("era", { exact: true }).fill("Autumn");
+  await button("Save review controls").click();
+  await button("Review manuscript").click();
+  await expect(page.getByText("Partial coverage")).toBeVisible();
+  await expect(page.getByText("Kai / Lee")).toBeVisible();
+  await expect(page.getByText(/Checks without coverage .*pacing/)).toBeVisible();
+  await expect(page.getByText(/Check a speech for exposition/)).toBeVisible();
+  await button("Review completed scene").click();
+  await expect(page.getByText(/Check a speech for exposition/)).toHaveCount(2);
+  await page.getByRole("checkbox", { name: "dialogue realtime" }).check();
+  await page.getByLabel("dialogue frequency").fill("1");
+  await button("Save review controls").click();
+  await expect(page.getByText(/realtime .*1 findings/)).toBeVisible({ timeout: 15_000 });
+  await request.post("/api/projects/" + id + "/chapters", { data: { text: '"As you know, it is cold."' } });
+  await expect(page.getByText(/realtime .*2 findings/)).toBeVisible({ timeout: 15_000 });
+});

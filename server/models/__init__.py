@@ -34,6 +34,7 @@ from .studio import (
 from .universe_schema import UniverseRuleSet, UniverseSnapshot
 from .universes import Universe, UniverseMembership, UniverseRelease
 from .usage import DispatchAttempt, DispatchConfig
+from .manuscript_review import ManuscriptReview
 from .voice_profiles import VoiceLayer
 from .world_events import WorldTimeline
 
@@ -86,6 +87,7 @@ __all__ = [
     "UniverseRuleSet",
     "UniverseSnapshot",
     "VisualReview",
+    "ManuscriptReview",
     "VoiceLayer",
     "VoiceProfile",
     "VoiceSample",

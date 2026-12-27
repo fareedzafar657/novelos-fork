@@ -4,6 +4,10 @@ import { createBook, getChapter } from "./helpers";
 test("one editor preserves pending edits and scopes temporary reviews", async ({ request, page }) => {
   const id = await createBook(request, "Writing modes");
   const url = `/api/projects/${id}/chapters`;
+  const review = '/api/projects/' + id + '/manuscript-review';
+  const { rules, serial } = await (await request.get(review)).json();
+  rules.pacing.triggers.push("preview");
+  expect((await request.post(review + "/configure", { data: { rules, serial } })).ok()).toBeTruthy();
   const text = "Rin raised the lantern";
   expect((await request.post(url, { data: { text } })).ok()).toBeTruthy();
   await page.goto(`/p/${id}/write/1`);
@@ -64,6 +68,8 @@ test("one editor preserves pending edits and scopes temporary reviews", async ({
   expect((await getChapter(request, id, 1)).text).toBe(text + ".");
   await editor.press("Control+End");
   await button("Suggest continuation").click();
+  await expect(page.getByText("Proposal review", { exact: true })).toBeVisible();
+  expect((await getChapter(request, id, 1)).text).toBe(text + ".");
   await button("Accept change").click();
   await expect(editor).not.toHaveText(text + ".");
   expect((await getChapter(request, id, 1)).text.startsWith(text + ".")).toBeTruthy();

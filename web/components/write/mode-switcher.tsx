@@ -1,6 +1,7 @@
 "use client";
 
 import type { Editor, JSONContent } from "@tiptap/react";
+import { useProposalReview } from "@/components/settings/review-controls";
 import { useEffect, useRef, useState } from "react";
 import { emptyLens, Speaker, type Lens } from "./speaker";
 import { Authorship } from "./authorship";
@@ -70,6 +71,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
   const [problem, setProblem] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [anchor, setAnchor] = useState<Anchor>();
+  const review = useProposalReview(id, chapterId, reply?.writable ? reply.text : undefined, anchor);
   const excerpt = useRef<HTMLTextAreaElement>(null);
   const original = useRef<HTMLTextAreaElement>(null);
   const generation = useRef(0);
@@ -205,13 +207,14 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
         scope === "cursor" ? "Place the cursor where new prose should begin." :
         whole ? "Review a replacement for the entire chapter." : "Select the passage you want to work on."}</p>
       {reply && <div aria-label="Writing preview" role="region" className="max-h-56 overflow-auto whitespace-pre-wrap rounded bg-paper p-3">{reply.text}</div>}
+      {review.panel}
       {reply?.writable && anchor && <details className="space-y-2">
         <summary className="cursor-pointer font-semibold text-gall">Accept part of the preview</summary>
         <p>Highlight the proposed passage{anchor.end !== anchor.start ? " and the original text it replaces" : " to insert at the cursor"}.</p>
         {anchor.end !== anchor.start && <textarea className={control + " w-full"} readOnly ref={original} aria-label="Original passage"
           value={Array.from(text).slice(anchor.start, anchor.end).join("")} />}
         <textarea className={control + " w-full"} ref={excerpt} rows={5} readOnly aria-label="Proposed passage" value={reply.text} />
-        <button className={action} disabled={stale} onClick={() => void accept(true)}>Accept selected text</button>
+        <button className={action} disabled={stale || review.waiting} onClick={() => void accept(true)}>Accept selected text</button>
       </details>}
       {!pending && !reply && (mode === "collaborative" || mode === "copilot") && <>
         <label><input type="checkbox" checked={!!lens} onChange={e => {
@@ -230,7 +233,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
             {lens ? mode === "copilot" ? "Suggest dialogue" : "Check dialogue" : commands[mode]}</button>
           {!lens && mode === "collaborative" && <button className={action} disabled={stale || words < 10 || words > 2000} onClick={() => void start(true)}>Propose rewrite</button>}
         </>}
-        {reply?.writable && <button className={action} disabled={stale} onClick={() => void accept()}>Accept change</button>}
+        {reply?.writable && <button className={action} disabled={stale || review.waiting} onClick={() => void accept()}>Accept change</button>}
         {(pending || reply || anchor) && <button className={control} onClick={close}>{pending ? "Cancel preview" :
           mode === "brainstorming" ? "Discard ideas" : reply?.writable ? "Reject" : "Discard discussion"}</button>}
         {stale && <span role="status">{!ready ? "Waiting for save…" : "Chapter changed. Clear the old selection or preview."}</span>}
