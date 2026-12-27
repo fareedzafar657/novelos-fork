@@ -37,6 +37,7 @@ export class ChapterSave {
 
   private record(): Journal {
     const patch: Partial<Request> = { ...this.sending, ...this.queued };
+    if (this.sending?.edits && this.queued.edits) patch.edits = [...this.sending.edits, ...this.queued.edits];
     delete patch.chapter_id;
     delete patch.expected_revision;
     delete patch.operation_id;
@@ -65,7 +66,7 @@ export class ChapterSave {
         // contains every pending field, recovering it must not create another revision.
         const saved = this.base!;
         if (saved.revision != null && saved.revision > entry.revision &&
-            Object.entries(entry.patch).every(([k, value]) => k === "preserve_previous" ||
+            Object.entries(entry.patch).every(([k, value]) => k === "preserve_previous" || k === "edits" ||
               JSON.stringify(saved[k as keyof Chapter]) === JSON.stringify(value))) {
           if (JSON.parse(localStorage.getItem(key) ?? "null")?.stamp === entry.stamp)
             localStorage.removeItem(key);
@@ -92,6 +93,7 @@ export class ChapterSave {
 
   queue = (patch: Change) => {
     if (!this.base || this.view.review) return;
+    if (this.queued.edits && patch.edits) patch = { ...patch, edits: [...this.queued.edits, ...patch.edits] };
     this.queued = { ...this.queued, ...patch };
     this.persist();
     this.show({ state: "pending", chapter: { ...this.view.chapter!, ...patch } });

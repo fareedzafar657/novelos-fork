@@ -355,6 +355,10 @@ def _remap_row(model: type[SQLModel], r: dict, old_pid: str, idmap: dict[str, st
             out["source"] = _remap_text(out["source"], idmap)
         sup = out.get("superseded_by")
         out["superseded_by"] = idmap.get(sup) if sup else None
+    elif tname == "voicesample":
+        out["chapter_key"] = idmap.get(out.get("chapter_key") or "", "")
+    elif tname == "voiceprofile":
+        out["origin_sources"] = {idmap.get(k, k): v for k, v in (out.get("origin_sources") or {}).items()}
     elif tname == "chapterversion":
         d = out.get("draft_id")
         out["draft_id"] = idmap.get(d) if d else None

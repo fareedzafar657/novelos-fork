@@ -50,7 +50,7 @@ export interface Chapter extends ChapterRow {
   doc: Record<string, unknown>;
 }
 
-export type ChapterPatch = Partial<Pick<Chapter,
+export type ChapterPatch = { edits?: import("../span-origins").OriginEdit[] } & Partial<Pick<Chapter,
   "title" | "act" | "pov" | "status" | "synopsis" | "beats" | "target_words" | "text" | "doc">>;
 
 export interface Version {

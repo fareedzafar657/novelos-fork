@@ -98,9 +98,9 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
   const [typedAt, setTypedAt] = useState(0);
   const [suggestTick, setSuggestTick] = useState(0);
 
-  const onEditorChange = useCallback((doc: JSONContent, text: string) => {
+  const onEditorChange = useCallback((doc: JSONContent, text: string, edits: ChapterPatch["edits"]) => {
     setTypedAt(Date.now());
-    queue({ doc: doc as Record<string, unknown>, text });
+    queue({ doc: doc as Record<string, unknown>, text, edits });
   }, [queue]);
 
   // ---- keyboard: Ctrl+S snapshot, [ and ] for prev/next -------------------------

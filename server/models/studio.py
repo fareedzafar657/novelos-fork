@@ -44,6 +44,7 @@ class VoiceSample(SQLModel, table=True):
     title: str = ""
     text: str
     word_count: int = 0
+    chapter_key: str = ""
     source: str = "upload"  # upload | chapter:<n>
     created_at: datetime = created_field()
 
@@ -53,6 +54,7 @@ class VoiceProfile(SQLModel, table=True):
 
     id: str = id_field()
     project_id: str = Field(foreign_key="project.id", unique=True, ondelete="CASCADE")
+    origin_sources: dict = json_field()
     traits: dict = json_field()  # {"sentence_len": {"mean": 17, ...}, "dialogue_ratio": 0.22, ...}
     signature_moves: list = json_field([])  # [{"example": "...", "note": "..."}]
     never: list = json_field([])  # ["suddenly", "dream openings"]

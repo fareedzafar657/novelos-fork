@@ -26,7 +26,7 @@ from . import auth
 from .db import engine, init_db
 from .models import Chapter, ChapterVersion, CodexEntry, Memory, PlotThread, Project
 from .models.base import now
-from .services import access, story_evidence
+from .services import access, span_origins, story_evidence
 from .services.book import snapshot
 from .services.continuity import continuity_findings
 from .services.revisions import WriteGuard, guard, receipt
@@ -177,6 +177,7 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
                 snapshot(s, c, note="Before MCP write")
             if title:
                 c.title = title
+            c.origins = span_origins.single(text, "ai-generated", "mcp")
             c.text = text
             c.word_count = _words(text)
             if c.status == "planned":
@@ -186,7 +187,7 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
             s.add(c)
             s.add(p)
             s.flush()
-            s.add(ChapterVersion(chapter_id=c.id, kind="draft", text=text, word_count=c.word_count,
+            s.add(ChapterVersion(chapter_id=c.id, origins=c.origins, kind="draft", text=text, word_count=c.word_count,
                                  produced_by="mcp", note=note))
             c.doc = {}
             result = {"ok": True, "chapter_id": c.id, "revision": c.revision, "number": c.number,

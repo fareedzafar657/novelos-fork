@@ -18,6 +18,7 @@ export interface SignatureMove {
 }
 
 export interface VoiceProfile {
+  stale?: boolean;
   exists: boolean;
   traits: Record<string, unknown>;
   signature_moves: SignatureMove[];

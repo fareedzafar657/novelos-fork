@@ -26,9 +26,10 @@ from ..models import (
     PlotThread,
     Project,
 )
+from ..models.authorship import Classification, Edit, Undo
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access, draft_plan, retention, story_evidence, writing_modes
+from ..services import access, draft_plan, retention, span_origins, story_evidence, writing_modes
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
@@ -83,6 +84,7 @@ class ChapterIn(BaseModel):
 
 
 class ChapterPatch(WriteGuard):
+    edits: list[Edit] | None = None
     preserve_previous: bool = False
     title: str | None = None
     act: int | None = None
@@ -167,6 +169,7 @@ def create_chapter(project_id: str, body: ChapterIn, session: Session = Depends(
     data = body.model_dump()
     data["act"] = data["act"] or (last.act if last else 1)
     c = Chapter(project_id=project_id, number=(last.number + 1) if last else 1,
+                origins=span_origins.single(body.text, "human", "manual"),
                 word_count=svc.word_count(body.text), **data)
     session.add(c)
     story_evidence.scan(session, c)
@@ -183,6 +186,30 @@ def read_chapter(project_id: str, n: int, session: Session = Depends(get_session
 
 
 WRITING = P + "/chapters/{n}/writing"
+
+
+@router.get(WRITING + "/origins", dependencies=[Depends(private)])
+def origins(project_id: str, n: int, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    revisions = {c.id: c.revision for c in session.exec(select(Chapter).where(Chapter.project_id == project_id))}
+    return {**span_origins.report(ch), "revisions": revisions, "chapter_id": ch.id}
+
+
+@router.post(WRITING + "/origins", response_model=ChapterOut, dependencies=[Depends(private)])
+def classify(project_id: str, n: int, body: Classification, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    for target in span_origins.classify(session, project_id, ch, body):
+        events.publish(project_id, "chapter.updated", {"number": target.number, "id": target.id})
+    return _row(ch, _agent_names(session, project_id), full=True)
+
+
+@router.post(WRITING + "/undo", response_model=ChapterOut, dependencies=[Depends(private)])
+def undo_proposal(project_id: str, n: int, body: Undo, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    text, data, a, b, original = span_origins.undo(ch, body.receipt, session)
+    doc = writing_modes.patched_doc(ch, writing_modes.Span(start=a, end=b), original, text)
+    patch = ChapterPatch(text=text, doc=doc, chapter_id=body.chapter_id, expected_revision=body.revision)
+    return _save_chapter(project_id, n, patch, session, restored=data)
 
 
 @router.post(WRITING + "/plan", dependencies=[Depends(private)])
@@ -213,7 +240,7 @@ def discard_writing(project_id: str, n: int, body: writing_modes.Ticket):
 
 
 @router.post(WRITING + "/accept", response_model=ChapterOut, dependencies=[Depends(private)])
-def accept_writing(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+def accept_writing(project_id: str, n: int, body: writing_modes.Acceptance, session: Session = Depends(get_session)):
     entry, ch, updated, doc = writing_modes.accept(session, project_id, n, body)
     patch = ChapterPatch(text=updated, doc=doc,
                          expected_revision=entry.command.revision, chapter_id=ch.id,
@@ -227,20 +254,31 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
 
 
 def _save_chapter(project_id: str, n: int, body: ChapterPatch, session: Session,
-                  proposal: writing_modes.Preview | None = None):
+                  proposal: writing_modes.Preview | None = None, restored: dict | None = None):
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, "patch"):
         return _row(c, _agent_names(session, project_id), full=True)
-    data = body.model_dump(exclude_unset=True, exclude={*WriteGuard.model_fields, "preserve_previous"})
+    data = body.model_dump(exclude_unset=True, exclude={*WriteGuard.model_fields, "preserve_previous", "edits"})
     if any(v is None for k, v in data.items() if k != "assigned_agent_id"):
         raise HTTPException(422, "Chapter fields cannot be null.")
-    if proposal:
-        svc.snapshot(session, c, note="Before " + proposal.command.mode)
-    elif body.preserve_previous:
-        svc.snapshot(session, c, note="Before resolving conflict")
     if "text" in data and data["text"] != c.text:
         retention.preserve_scenes(session, c, data["text"])
         data.setdefault("doc", {})
+    if proposal:
+        before = svc.snapshot(session, c, note="Before " + proposal.command.mode)
+        target = proposal.command.target
+        kind = "ai-assisted" if proposal.command.mode in ("revision", "collaborative") else "ai-generated"
+        source = "director" if proposal.director_key else (
+            f"proposal:{before.id}:{target.start}:{target.end}:{span_origins.digest(proposal.text)}")
+        c.origins = span_origins.replace(c, target.start, target.end, proposal.text, kind, source)
+    elif restored is not None:
+        svc.snapshot(session, c, note="Before undoing accepted prose")
+        c.origins = restored
+    elif body.preserve_previous:
+        svc.snapshot(session, c, note="Before resolving conflict")
+    if "text" in data and not proposal and restored is None and (body.edits or data["text"] != c.text):
+        c.origins = (span_origins.changed(c, data["text"], "unknown", "recovery") if body.preserve_previous
+                     else span_origins.transactions(c, data["text"], body.edits or []))
     previous = c.text
     was_final = c.status == "final"
     for k, v in data.items():
@@ -374,6 +412,7 @@ def restore_version(project_id: str, version_id: str, body: WriteGuard | None = 
         return _row(c, _agent_names(session, project_id), full=True)
     if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before restore")
+    c.origins = v.origins
     c.text = v.text
     c.word_count = svc.word_count(v.text)
     c.doc = v.doc or {}
@@ -399,7 +438,8 @@ def use_alternate(project_id: str, version_id: str, body: WriteGuard | None = No
         return _row(c, _agent_names(session, project_id), full=True)
     if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before choosing an alternate")
-    session.add(ChapterVersion(chapter_id=c.id, kind="draft", text=v.text, doc=v.doc, word_count=svc.word_count(v.text),
+    c.origins = v.origins or span_origins.single(v.text, "ai-generated", "alternate")
+    session.add(ChapterVersion(chapter_id=c.id, origins=c.origins, kind="draft", text=v.text, doc=v.doc, word_count=svc.word_count(v.text),
                                produced_by="author", note="chosen from alternates"))
     c.text = v.text
     c.word_count = svc.word_count(v.text)

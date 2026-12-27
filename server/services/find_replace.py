@@ -14,6 +14,7 @@ from sqlmodel import Session, col, select
 
 from ..models import Chapter, ChapterVersion
 from . import book as svc
+from . import span_origins
 from .revisions import claim
 
 # Above this the preview stops, and replacing is refused: nobody can check that many lines.
@@ -144,6 +145,14 @@ def replace(session: Session, project_id: str, o: Options, picks: dict[str, tupl
         v = svc.snapshot(session, ch, note=SNAPSHOT_NOTE)
         session.flush()
         changes.append({"chapter_id": cid, "number": ch.number, "version_id": v.id, "digest": digest(text, ch.revision + 1)})
+        rows = span_origins.spans(ch.text, ch.origins)
+        for match in reversed(list(rx.finditer(ch.text))):
+            if match.start() in starts:
+                replacement = replacement_for(match.group(), o)
+                if replacement != match.group():
+                    rows = span_origins.splice(rows, match.start(), match.end(), len(replacement),
+                                               span_origins.label("human", "find-replace"))
+        ch.origins = {"spans": rows}
         if not _write(session, ch, text):
             number = ch.number
             session.rollback()
@@ -175,5 +184,6 @@ def undo(session: Session, project_id: str, changes: list[tuple[str, str]]) -> l
             session.rollback()
             raise Changed([number])
         ch.doc = v.doc
+        ch.origins = v.origins
     session.commit()
     return numbers

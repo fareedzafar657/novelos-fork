@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from fastapi import HTTPException
@@ -59,6 +59,11 @@ class Command(Transition):
 
 class Ticket(Strict):
     key: str = Field(min_length=24, max_length=80)
+
+
+class Acceptance(Ticket):
+    excerpt: Span | None = None
+    original: Span | None = None
 
 
 @dataclass
@@ -288,18 +293,18 @@ def _paragraphs(text: str) -> list[dict]:
     return result
 
 
-def patched_doc(ch: Chapter, entry: Preview, updated: str) -> dict:
+def patched_doc(ch: Chapter, span: Span, replacement_text: str, updated: str, *,
+                whole: bool = False, director: bool = False) -> dict:
     """Keep untouched rich blocks, including their stable scene identities."""
     doc = ch.doc or {}
-    if not doc.get("content") or entry.command.scope == "chapter" or not ch.text:
+    if not doc.get("content") or whole or not ch.text:
         return {}
     nodes = doc["content"]
     blocks = [_block(node) for node in nodes]
-    if entry.director_key and "\n\n".join(b for b in blocks if b.strip()) == ch.text:
-        content = nodes + _paragraphs(entry.text[2:])
+    if director and "\n\n".join(b for b in blocks if b.strip()) == ch.text:
+        content = nodes + _paragraphs(replacement_text[2:])
         if "\n\n".join(b for b in map(_block, content) if b.strip()) == updated:
             return {**doc, "content": content}
-    span = entry.command.target
     offset = 0
     first = None
     for i, value in enumerate(blocks):
@@ -314,7 +319,7 @@ def patched_doc(ch: Chapter, entry: Preview, updated: str) -> dict:
             if any(node["type"] != "paragraph" or any(child.get("marks") for child in node.get("content", []))
                    for node in nodes[index:i + 1]):
                 break
-            replacement = _paragraphs(blocks[index][:left] + entry.text + value[span.end - offset:])
+            replacement = _paragraphs(blocks[index][:left] + replacement_text + value[span.end - offset:])
             if "attrs" in nodes[index]:
                 replacement[0]["attrs"] = nodes[index]["attrs"]
             content = nodes[:index] + replacement + nodes[i + 1:]
@@ -326,7 +331,7 @@ def patched_doc(ch: Chapter, entry: Preview, updated: str) -> dict:
     raise HTTPException(409, "Cannot preserve formatting here. Choose plain paragraphs or edit manually.")
 
 
-def accept(s: Session, pid: str, n: int, ticket: Ticket) -> tuple[Preview, Chapter, str, dict]:
+def accept(s: Session, pid: str, n: int, ticket: Acceptance) -> tuple[Preview, Chapter, str, dict]:
     entry = _find(pid, n, ticket)
     if not entry.writable:
         raise HTTPException(403, "Discussion and brainstorming cannot edit a chapter.")
@@ -334,12 +339,28 @@ def accept(s: Session, pid: str, n: int, ticket: Ticket) -> tuple[Preview, Chapt
         raise HTTPException(409, "Wait for a completed proposal.")
     ch, _ = validate(s, pid, n, entry.command, entry.agent, director_key=entry.director_key)
     span = entry.command.target
+    original = entry
+    if ticket.excerpt or ticket.original:
+        part = ticket.excerpt
+        if (entry.director_key or not part or not part.start < part.end <= len(entry.text)
+                or not entry.text[part.start:part.end].strip()):
+            raise HTTPException(422, "Select a passage of the proposed text.")
+        if span.start != span.end:
+            target = ticket.original
+            if not target or not span.start <= target.start < target.end <= span.end:
+                raise HTTPException(422, "Choose the original passage within the reviewed target.")
+            span = target
+        elif ticket.original:
+            raise HTTPException(422, "A continuation can only insert at the reviewed cursor.")
+        entry = replace(entry, command=entry.command.model_copy(update={"target": span, "scope": "selection"}),
+                        text=entry.text[part.start:part.end])
     updated = ch.text[:span.start] + entry.text + ch.text[span.end:]
-    doc = patched_doc(ch, entry, updated)
+    doc = patched_doc(ch, span, entry.text, updated, whole=entry.command.scope == "chapter",
+                      director=bool(entry.director_key))
     if entry.director_key:
         from . import draft_plan
         draft_plan.verify(s, ch, entry.director_key, entry.agent, finish=True)
     with _lock:
-        if _reviews.pop(ticket.key, None) is not entry:
+        if _reviews.pop(ticket.key, None) is not original:
             raise HTTPException(409, "Preview was already closed.")
     return entry, ch, updated, doc

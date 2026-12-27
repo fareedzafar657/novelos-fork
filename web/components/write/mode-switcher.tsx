@@ -2,6 +2,8 @@
 
 import type { Editor, JSONContent } from "@tiptap/react";
 import { useEffect, useRef, useState } from "react";
+import { Authorship } from "./authorship";
+import { selectionRange } from "@/lib/span-origins";
 import { PlanReview } from "./plan-review";
 import { api } from "@/lib/api";
 import type { Chapter } from "@/lib/api/book";
@@ -66,6 +68,8 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
   const [problem, setProblem] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [anchor, setAnchor] = useState<Anchor>();
+  const excerpt = useRef<HTMLTextAreaElement>(null);
+  const original = useRef<HTMLTextAreaElement>(null);
   const generation = useRef(0);
   const ticket = useRef("");
   const thread = useRef("");
@@ -149,11 +153,14 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
     }
   }
 
-  async function accept() {
+  async function accept(partial = false) {
     setBusy(true);
     editor.setEditable(false, false);
     try {
-      const saved = await api.post<Chapter>(base + "/accept", { key: ticket.current });
+      const saved = await api.post<Chapter>(base + "/accept", { key: ticket.current,
+        excerpt: partial && excerpt.current ? selectionRange(excerpt.current) : undefined,
+        original: partial && original.current ? selectionRange(original.current, anchor?.start) : undefined,
+      });
       ticket.current = "";
       close();
       onApplied(saved);
@@ -185,6 +192,8 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
           } catch (error) { setProblem(friendlyError(error)); }
         }}>Protect selection</button>}
     </div>
+    {!pending && !reply && <Authorship base={base} text={text} chapterId={chapterId} revision={revision}
+      ready={ready} editor={editor} onApplied={onApplied} locked={!!guard} />}
     {mode === "director" && !pending && !reply && <PlanReview base={base} editor={editor} revision={revision}
       ready={ready} chapterId={chapterId} options={options} change={change} onApplied={onApplied} onActive={setPlanned} />}
     {quick && mode !== "manual" && <>
@@ -193,6 +202,14 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
         scope === "cursor" ? "Place the cursor where new prose should begin." :
         whole ? "Review a replacement for the entire chapter." : "Select the passage you want to work on."}</p>
       {reply && <div aria-label="Writing preview" role="region" className="max-h-56 overflow-auto whitespace-pre-wrap rounded bg-paper p-3">{reply.text}</div>}
+      {reply?.writable && anchor && <details className="space-y-2">
+        <summary className="cursor-pointer font-semibold text-gall">Accept part of the preview</summary>
+        <p>Highlight the proposed passage{anchor.end !== anchor.start ? " and the original text it replaces" : " to insert at the cursor"}.</p>
+        {anchor.end !== anchor.start && <textarea className={control + " w-full"} readOnly ref={original} aria-label="Original passage"
+          value={Array.from(text).slice(anchor.start, anchor.end).join("")} />}
+        <textarea className={control + " w-full"} ref={excerpt} rows={5} readOnly aria-label="Proposed passage" value={reply.text} />
+        <button className={action} disabled={stale} onClick={() => void accept(true)}>Accept selected text</button>
+      </details>}
       {!pending && (!reply || (mode === "collaborative" && !reply.writable)) &&
         <textarea className={control + " w-full"} aria-label="Writing instructions" placeholder="Optional direction or question"
           rows={2} value={instruction} maxLength={2000} onChange={e => setInstruction(e.target.value)} />}

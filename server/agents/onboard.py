@@ -27,6 +27,7 @@ from ..db import engine, session_scope
 from ..importer.parse import ParsedBook, ParsedChapter
 from ..models import Agent, Chapter, ChapterVersion, Project, Run
 from ..models.base import now
+from ..services import span_origins
 from ..services import story_evidence as story
 from . import extract
 
@@ -78,11 +79,12 @@ def _write_chapters(project_id: str, run_id: str, book: ParsedBook, filename: st
         jobs.check(run_id)
         with session_scope() as s:
             ch = Chapter(project_id=project_id, number=n, title=c.title, act=c.act, text=c.text,
+                         origins=span_origins.single(c.text, "unknown", "import"),
                          word_count=c.words, status="drafted" if c.text.strip() else "planned",
                          target_words=max(c.words, 1000))
             s.add(ch)
             s.flush()
-            s.add(ChapterVersion(chapter_id=ch.id, kind="snapshot", text=c.text, word_count=c.words,
+            s.add(ChapterVersion(chapter_id=ch.id, origins=ch.origins, kind="snapshot", text=c.text, word_count=c.words,
                                  note=f"Imported from {filename or 'manuscript'}"))
             _mark(s, run_id, {"written": n})
     with session_scope() as s:

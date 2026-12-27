@@ -5,7 +5,8 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type JSONContent } from "@tiptap/react";
 import { BlockIdentity } from "./block-identity";
 import StarterKit from "@tiptap/starter-kit";
-import { useEffect, useState } from "react";
+import { originEdit, type OriginEdit } from "@/lib/span-origins";
+import { useEffect, useRef, useState } from "react";
 import { EvidenceDrawer } from "@/components/research/evidence-drawer";
 import type { SelectionRef } from "@/lib/api/evidence";
 import { type Highlight, SUGGESTION_CLICK, SuggestionHighlights, suggestionCss, suggestionKey } from "./suggestions";
@@ -71,7 +72,7 @@ export default function ProseEditor({
   evidence?: { id: string; number: number; revision: number; ready: boolean };
   initialDoc: Record<string, unknown>;
   initialText: string;
-  onChange: (doc: JSONContent, text: string) => void;
+  onChange: (doc: JSONContent, text: string, edits: OriginEdit[]) => void;
   placeholder?: string;
   /** Editor suggestions to mark in the prose (track-changes style). */
   highlights?: Highlight[];
@@ -82,15 +83,19 @@ export default function ProseEditor({
   const [problem, setProblem] = useState("");
   const [marked, setMarked] = useState(false);
   const stale = !!review && (!evidence?.ready || review.anchor.revision !== evidence.revision);
+  const previous = useRef(initialText);
   const hasDoc = initialDoc && (initialDoc as JSONContent).type === "doc";
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [BlockIdentity, StarterKit.configure({ heading: { levels: [2, 3, 4] } }), Placeholder.configure({ placeholder }), SuggestionHighlights],
     content: hasDoc ? (initialDoc as JSONContent) : textToHtml(initialText),
     editorProps: { attributes: { class: "prose-book outline-none min-h-[60vh] pb-[30vh]", spellcheck: "true" } },
-    onUpdate: ({ editor: e }) => {
+    onUpdate: ({ editor: e, transaction }) => {
       const doc = e.getJSON();
-      onChange(doc, docToText(doc));
+      const next = docToText(doc);
+      const edits = originEdit(previous.current, next, transaction);
+      previous.current = next;
+      onChange(doc, next, edits);
     },
   });
   useEffect(() => {

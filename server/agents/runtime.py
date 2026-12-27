@@ -33,7 +33,7 @@ from ..models import (
     Thread,
 )
 from ..models.base import now
-from ..services import access, review_policy
+from ..services import access, review_policy, span_origins
 from ..services import book as svc
 from ..services import story_evidence as story
 from ..services.continuity import continuity_findings
@@ -371,16 +371,19 @@ def _commit_draft(s: Session, run_id: str, ch: Chapter, prose: str, agent: Agent
     keep_before = bool(ch.doc) or (bool((before or "").strip()) and not _already_kept(s, ch.id, before, prose))
     # Built first so it sorts before the draft in the history; only added if the write applies.
     before_v = ChapterVersion(chapter_id=ch.id, kind="snapshot", text=before or "", doc=ch.doc,
+                              origins=ch.origins,
                               word_count=len((before or "").split()), produced_by="author",
                               note=AGENT_SNAPSHOT_NOTE) if keep_before else None
-    draft_v = ChapterVersion(chapter_id=ch.id, kind="draft", text=prose, word_count=len(prose.split()),
+    draft_v = ChapterVersion(chapter_id=ch.id, kind="draft", text=prose,
+                             origins=span_origins.single(prose, "ai-generated", agent.id), word_count=len(prose.split()),
                              produced_by=f"agent:{agent.id}", model=model)
     s.add(draft_v)
     for i, cands in enumerate(pool if rerank_log else []):  # losing candidates are kept as alternates
         best = rerank_log[i]["best"] - 1
         for k, text_k in enumerate(cands):
             if k != best and text_k.strip():
-                s.add(ChapterVersion(chapter_id=ch.id, kind="candidate", text=text_k, word_count=len(text_k.split()),
+                s.add(ChapterVersion(chapter_id=ch.id, kind="candidate", text=text_k,
+                                     origins=span_origins.single(text_k, "ai-generated", agent.id), word_count=len(text_k.split()),
                                      produced_by=f"agent:{agent.id}", model=model,
                                      note=f"beat {i + 1} alternate {k + 1} of draft {draft_v.id}",
                                      draft_id=draft_v.id))
@@ -392,6 +395,7 @@ def _commit_draft(s: Session, run_id: str, ch: Chapter, prose: str, agent: Agent
     applied = mode == "auto" and claim(s, ch, number=number or ch.number, revision=ch.revision if revision is None else revision,
                     expected_text=expected)
     if applied:
+        ch.origins = draft_v.origins
         ch.text, ch.word_count, ch.status, ch.doc = prose, len(prose.split()), "drafted", {}
         if before_v is not None:  # the replaced text is kept; on a conflict it was never replaced
             s.add(before_v)
@@ -420,6 +424,7 @@ def _commit_draft(s: Session, run_id: str, ch: Chapter, prose: str, agent: Agent
 def _version(s: Session, ch: Chapter, kind: str, text: str, agent: Agent, model: str, note: str = "",
              draft_id: str | None = None, run: Run | None = None) -> ChapterVersion:
     v = ChapterVersion(chapter_id=ch.id, kind=kind, text=text, word_count=len(text.split()),
+                       origins=span_origins.changed(ch, text, "ai-assisted", agent.id),
                        produced_by=f"agent:{agent.id}", model=model, note=note, draft_id=draft_id)
     s.add(v)
     if run:
@@ -463,6 +468,7 @@ def _set_text(s: Session, ch: Chapter, text: str, status: str | None = None, *,
         return False
     if ch.doc or ((before or "").strip() and not _already_kept(s, ch.id, before, text)):
         svc.snapshot(s, ch, kind="snapshot", note=AGENT_SNAPSHOT_NOTE, text=before)
+    ch.origins = span_origins.changed(ch, text, "ai-assisted", "agent")
     ch.text, ch.word_count, ch.doc = text, len(text.split()), {}
     if status:
         ch.status = status

@@ -39,6 +39,7 @@ class Chapter(SQLModel, table=True):
     status: str = "planned"
     synopsis: str = ""
     beats: list = json_field([])
+    origins: dict = json_field()
     # Canonical text (Markdown) and the editor document (ProseMirror JSON).
     text: str = ""
     doc: dict = json_field()
@@ -67,6 +68,7 @@ class ChapterVersion(SQLModel, table=True):
     id: str = id_field()
     chapter_id: str = fk("chapter")
     doc: dict = json_field()
+    origins: dict = json_field()
     # outline | draft | revision | edit | snapshot | final
     kind: str = "snapshot"
     text: str = ""

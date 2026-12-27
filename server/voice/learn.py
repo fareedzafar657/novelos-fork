@@ -9,8 +9,9 @@ from sqlmodel import Session, select
 
 from .. import events, llm
 from ..db import session_scope
-from ..models import VoiceProfile, VoiceSample
+from ..models import Chapter, VoiceProfile, VoiceSample
 from ..models.base import now
+from ..services import span_origins
 from .analyze import compute_traits
 
 MAX_PROMPT_CHARS = 24_000
@@ -23,9 +24,27 @@ describe their voice so other models can write like them. Reply with JSON only:
 Give 3 to 6 signature moves. Quotes must be copied exactly from the samples."""
 
 
-def combined_text(session: Session, project_id: str) -> tuple[str, int]:
+def training_set(session: Session, project_id: str) -> tuple[str, int, dict]:
     samples = session.exec(select(VoiceSample).where(VoiceSample.project_id == project_id)).all()
-    return "\n\n".join(s.text for s in samples), len(samples)
+    sources = {}
+    passages = []
+    for sample in samples:
+        if not sample.source.startswith("chapter:"):
+            passages.append(sample.text)
+            continue
+        # Never resolve an old chapter number to a different chapter after a reorder.
+        ch = session.get(Chapter, sample.chapter_key) if sample.chapter_key else None
+        if ch and ch.project_id == project_id and ch.id not in sources:
+            text, fingerprint = span_origins.eligible(ch)
+            if text.strip():
+                passages.append(text)
+                sources[ch.id] = fingerprint
+    return "\n\n".join(passages), len(passages), sources
+
+
+def combined_text(session: Session, project_id: str) -> tuple[str, int]:
+    text, count, _ = training_set(session, project_id)
+    return text, count
 
 
 def get_or_create_profile(session: Session, project_id: str) -> VoiceProfile:
@@ -69,7 +88,7 @@ def _brief(traits: dict) -> str:
 def learn(project_id: str, run_id: str = "inline") -> dict:
     """Recompute the VoiceProfile for a project. Runs inside a job."""
     with session_scope() as s:
-        text, n = combined_text(s, project_id)
+        text, n, sources = training_set(s, project_id)
         if not text.strip():
             raise ValueError("Add at least one writing sample first.")
         traits = compute_traits(text)
@@ -79,6 +98,7 @@ def learn(project_id: str, run_id: str = "inline") -> dict:
         data = _parse(reply)
 
         prof = get_or_create_profile(s, project_id)
+        prof.origin_sources = sources
         prof.traits = traits
         prof.signature_moves = _clean_moves(data.get("signature_moves"), text)
         never = data.get("never")

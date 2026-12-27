@@ -84,7 +84,7 @@ export default function VoiceLabPage({ params }: { params: Promise<{ id: string 
       <PageHeader
         eyebrow="Voice lab"
         title="Your Voice DNA"
-        description={hasSamples
+        description={p?.stale ? "Sample authorship changed. Re-learn your voice to refresh the guide before agents use it." : hasSamples
           ? `Learned from ${words} of your words across ${n} sample${n === 1 ? "" : "s"}. Every agent writes against it.`
           : "Give Novel OS some of your own writing. Every agent writes against what it learns."}
         actions={<>

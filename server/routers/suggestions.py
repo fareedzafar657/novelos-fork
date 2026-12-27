@@ -13,7 +13,7 @@ from ..db import get_session
 from ..models import Chapter, ChapterVersion, Project
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access
+from ..services import access, span_origins
 from ..services import book as svc
 from ..services.revisions import WriteGuard, guard
 from .book import ChapterOut, _agent_names, _row
@@ -67,9 +67,13 @@ def _open(session: Session, project_id: str, n: int) -> list[Suggestion]:
     ).order_by(col(Suggestion.created_at))).all())
 
 
-def _apply(c: Chapter, x: Suggestion) -> bool:
+def _apply(c: Chapter, x: Suggestion, before: str = "") -> bool:
     if not x.quote or x.quote not in c.text or c.text.find(x.quote) != c.text.rfind(x.quote):
         return False
+    start = c.text.index(x.quote)
+    end = start + len(x.quote)
+    source = f"proposal:{before}:{start}:{end}:{span_origins.digest(x.replacement)}" if before else "suggestion:" + x.id
+    c.origins = span_origins.replace(c, start, end, x.replacement, "ai-assisted", source)
     c.text = c.text.replace(x.quote, x.replacement, 1)
     x.status = "accepted"
     return True
@@ -81,7 +85,7 @@ def _finish(session: Session, project_id: str, c: Chapter, accepted: int) -> Cha
     c.doc = {}  # the editor rebuilds its document from the text (same as version restore)
     c.updated_at = now()
     session.add(c)
-    session.add(ChapterVersion(chapter_id=c.id, kind="edit", text=c.text, word_count=c.word_count,
+    session.add(ChapterVersion(chapter_id=c.id, origins=c.origins, kind="edit", text=c.text, word_count=c.word_count,
                                produced_by=f"agent:{editor.id}" if editor else "agent",
                                note="Accepted suggestion" if accepted == 1 else f"Accepted {accepted} suggestions"))
     session.commit()
@@ -122,8 +126,7 @@ def accept_all(project_id: str, n: int, body: WriteGuard | None = None,
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, "accept-all"):
         return _row(c, _agent_names(session, project_id), full=True)
-    if c.doc:
-        svc.snapshot(session, c, note="Before suggestions")
+    svc.snapshot(session, c, note="Before suggestions")
     accepted = 0
     for x in _open(session, project_id, n):
         if _apply(c, x):
@@ -141,12 +144,11 @@ def accept(project_id: str, n: int, sid: str, body: WriteGuard | None = None,
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, f"accept:{sid}"):
         return _row(c, _agent_names(session, project_id), full=True)
-    if c.doc:
-        svc.snapshot(session, c, note="Before suggestions")
+    before = svc.snapshot(session, c, note="Before suggestions")
     x = _suggestion(session, project_id, n, sid)
     if x.status != "open":
         raise HTTPException(409, f"Suggestion already {x.status}")
-    if not _apply(c, x):
+    if not _apply(c, x, before.id):
         raise HTTPException(409, "The quoted text has changed since this suggestion was made")
     session.add(x)
     return _finish(session, project_id, c, 1)

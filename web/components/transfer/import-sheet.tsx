@@ -108,7 +108,7 @@ export function ImportSheet({ open, onClose, onDone }: {
       ) : undefined}>
       {!report ? (
         <div className="space-y-8">
-          <p className="text-sm text-body">This import previews chapters for a new book. For research, private reading or voice samples, open the <Link href="/sources" className="underline" onClick={close}>source inbox</Link>.</p>
+          <p className="text-sm text-body">Imported chapters start with unknown authorship. Open Authorship in the editor to classify the manuscript or individual passages before using them for Voice DNA. For research, private reading or voice samples, open the <Link href="/sources" className="underline" onClick={close}>source inbox</Link>.</p>
           <DropZone accept={IMPORT_ACCEPT} busy={preview.isPending} onFile={choose}
             label={file ? file.name : "Drop your manuscript here"} hint="Word (.docx), Markdown, plain text or EPUB, up to 25 MB" />
           <ManuscriptChoice file={file} busy={preview.isPending} preview={preview.mutate} cancel={reset} />

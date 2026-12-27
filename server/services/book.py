@@ -14,6 +14,10 @@ AUTO_SNAPSHOT_WORDS = 200
 _WORD = re.compile(r"[\w][\w'’-]*", re.UNICODE)
 
 
+def word_matches(text: str):
+    return _WORD.finditer(text)
+
+
 def words(text: str) -> list[str]:
     return _WORD.findall(text or "")
 
@@ -48,7 +52,7 @@ def snapshot(session: Session, ch: Chapter, kind: str = "snapshot", note: str = 
     """Record a version of the chapter. `text` defaults to the chapter's current text; pass it when the
     caller must record the text it is about to overwrite, not whatever the object holds now."""
     body = ch.text if text is None else text
-    v = ChapterVersion(chapter_id=ch.id, automatic=automatic, kind=kind, text=body, doc=ch.doc if body == ch.text else {},
+    v = ChapterVersion(chapter_id=ch.id, origins=ch.origins if body == ch.text else {}, automatic=automatic, kind=kind, text=body, doc=ch.doc if body == ch.text else {},
                        word_count=len(body.split()),
                        produced_by=produced_by, note=note)
     session.add(v)

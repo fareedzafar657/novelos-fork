@@ -15,7 +15,7 @@ from ..db import get_session
 from ..importer.backup import RestoreError, build_backup, restore_backup
 from ..importer.parse import MAX_BYTES, ImportError_, ParsedBook, parse_manuscript
 from ..models import Chapter, ChapterVersion, Project
-from ..services import access, retention
+from ..services import access, retention, span_origins
 from .projects import _out, get_project
 
 router = APIRouter(tags=["transfer"])
@@ -55,11 +55,12 @@ async def import_manuscript(file: UploadFile = File(...), title: str | None = Fo
     session.add(p)
     session.flush()
     for n, c in enumerate(book.chapters, 1):
-        ch = Chapter(project_id=p.id, number=n, title=c.title, act=c.act, text=c.text, word_count=c.words,
+        ch = Chapter(project_id=p.id, number=n, title=c.title, act=c.act, text=c.text,
+                         origins=span_origins.single(c.text, "unknown", "import"), word_count=c.words,
                      status="drafted" if c.text.strip() else "planned", target_words=max(c.words, 1000))
         session.add(ch)
         session.flush()
-        session.add(ChapterVersion(chapter_id=ch.id, kind="snapshot", text=c.text, word_count=c.words,
+        session.add(ChapterVersion(chapter_id=ch.id, origins=ch.origins, kind="snapshot", text=c.text, word_count=c.words,
                                    note=f"Imported from {file.filename or 'manuscript'}"))
     session.commit()
     session.refresh(p)

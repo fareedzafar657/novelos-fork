@@ -42,4 +42,4 @@ A pending reservation survives a reload. If a generation fails, expires or is in
 
 Migration `ce30ac1ef394` adds the chapter-owned `directorplan` table. Plans are included in workspace recovery and excluded from portable book exports. Downgrading drops this table, including outline history and approvals. Back up the workspace before a downgrade. Accepted chapter text and ordinary versions remain in the chapter tables.
 
-Fine-grained authorship and partial acceptance belong to T24.
+Use [Authorship](AUTHORSHIP.md) to inspect contribution ranges, classify imported passages, accept only part of a proposal and undo intact accepted edits.

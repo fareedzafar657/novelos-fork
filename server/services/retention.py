@@ -36,7 +36,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..publish.media import file_path
-from . import access
+from . import access, span_origins
 from .book import word_count
 
 ITEMS = ("project", "chapter", "scene", "media")
@@ -87,9 +87,18 @@ def scenes(chapter: dict) -> list[dict]:
             groups.append([])
         else:
             groups[-1].append(node)
-    return [{"text": text.strip(), "doc": {"type": "doc", "content": groups[i]}
-             if len(groups) == len(parts) and groups[i] else {}}
-            for i, text in enumerate(parts) if text.strip()]
+    rows = span_origins.spans(chapter["text"], chapter.get("origins", {}))
+    result = []
+    cursor = 0
+    for i, part in enumerate(parts):
+        text = part.strip()
+        if not text:
+            continue
+        start = chapter["text"].index(text, cursor)
+        cursor = start + len(text)
+        doc = {"type": "doc", "content": groups[i]} if len(groups) == len(parts) and groups[i] else {}
+        result.append({"text": text, "doc": doc, "origins": {"spans": span_origins.cut(rows, start, cursor)}})
+    return result
 
 
 def preserve_scenes(s: Session, c: Chapter, new_text: str) -> None:
