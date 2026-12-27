@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
+import { MergeReview } from "./merge-review";
 import { useState } from "react";
 import { Page, PageHeader } from "@/components/ui/page";
 import { api } from "@/lib/api";
@@ -224,6 +225,7 @@ export default function Branches({id}:{id:string}) {
         {family.children.map(c=><Link className="block text-gall underline" key={c.id} href={`/p/${c.id}/branches`}>
           {c.title} / {pointName(c.point)} / {c.release_id||"Standalone"}</Link>)}
       </section>}
+      <MergeReview id={id} branches={family.children}/>
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="font-display text-2xl">New scenario</h2>
         <label>Base timeline <select className={input} value={variant} onChange={e=>setVariant(e.target.value)}>

@@ -17,6 +17,7 @@ from .branches import StoryBranch
 from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
 from .indexes import IndexGeneration, IndexVector
 from .localization import LanguageProfile, Translation
+from .merges import MergeGroup
 from .retention import RetentionRecord
 from .sources import ReadingShelf, SourceAsset, SourcePreview, SourceReceipt, VisualReview
 from .story_state import FindingReview, StoryPolicy, StoryRecord
@@ -58,6 +59,7 @@ __all__ = [
     "LanguageProfile",
     "Media",
     "Memory",
+    "MergeGroup",
     "Message",
     "PlotThread",
     "Project",

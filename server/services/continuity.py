@@ -396,9 +396,12 @@ def state_report(session: Session, project_id: str) -> dict:
     return {"events": events, "current": current}
 
 
-def all_findings(session: Session, project_id: str, as_of: int | None = None, *, persist: bool = True) -> list[dict]:
-    chapters = session.exec(select(Chapter).where(Chapter.project_id == project_id)
-                            .order_by(col(Chapter.number))).all()
+def all_findings(session: Session, project_id: str, as_of: int | None = None, *, persist: bool = True,
+                 proposed: Sequence[Chapter] | None = None) -> list[dict]:
+    chapters = proposed if proposed is not None else session.exec(
+        select(Chapter).where(Chapter.project_id == project_id).order_by(col(Chapter.number))).all()
+    if proposed is not None:
+        persist = False
     entries = session.exec(select(CodexEntry).where(CodexEntry.project_id == project_id)).all()
     threads = session.exec(select(PlotThread).where(PlotThread.project_id == project_id)).all()
 
