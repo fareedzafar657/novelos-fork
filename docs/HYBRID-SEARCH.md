@@ -35,3 +35,23 @@ Each profile ranks its own vectors. Reciprocal rank fusion combines those ranks 
 The retrieval evaluation suite uses fixed synthetic vectors to check ranking on the same English and Japanese questions. It measures application behavior, not the quality of a commercial or local encoder. Benchmark real models on approved material before selecting a production default. Full scans and live eligibility checks favor correctness on small collections. Large-library latency remains unqualified.
 
 Migration 7e3b21cd4820 adds two derived tables. Portable book exports exclude them. A downgrade discards these rebuildable vectors and profile generations. It preserves the underlying books and evidence.
+
+## Evaluating evidence retrieval
+
+Use a disposable project and a frozen list of authorized evidence IDs. Keep test questions, expected answers and traces private. For each question, compare the same chapter, agent, branch, perspective, content type, result limit and byte budget. Repeat in reverse order. Treat unavailable embeddings and keyword fallback as separate conditions.
+
+In a test process, pass a fresh dictionary as the optional `trace` keyword to `server.services.retrieval.search`. It records eligible IDs, ranks per channel, the fused shortlist and the reranked order. Inspect the returned hits for the actual packed IDs. No trace is sent to the browser. Never include a trace in model context.
+
+```python
+from scripts.eval.retrieval_metrics import breakdown, score
+
+groups = [{"passage-a": 3, "equivalent-a": 2}, {"independent-link": 3}]
+packed = [hit["id"] for hit in result["hits"]]
+metrics = score(groups, packed, trace, forbidden={"future-passage"})
+rows.append(dict(metrics, phase="forward", mode=query.mode, family="chain", ms=elapsed_ms))
+report = breakdown(rows)
+```
+
+Each group is one required fact. Equivalent passages can satisfy it once. Give useful context grade 1, direct support 2 and decisive evidence 3. Omit irrelevant results from the key. Empty groups at the question level (`[]`) represent no eligible answer or a clarification case. Review those results separately. A nonempty result alone does not establish support.
+
+Reports separate conditions, modes and question families. Recall, reciprocal rank and normalized discounted gain use the first ten packed results. Precision divides distinct useful hits by the number returned up to five. Complete support checks the entire pack. Missing groups identify the first stage with no surviving alternative. For a packing miss, inspect the reranked position and byte budget to distinguish low rank from insufficient space. Always review the IDs flagged as leaks, even on questions without answers.

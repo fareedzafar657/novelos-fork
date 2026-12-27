@@ -202,7 +202,8 @@ def ordered(scores: dict[str, float]) -> list[str]:
     return sorted(scores, key=lambda k: (-scores[k], k))[:120]
 
 
-def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "") -> list[dict]:
+def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "",
+         trace: dict | None = None) -> list[dict]:
     query = expanded or q.query
     terms = loc.fold(query)
     by_id = {d.key: d for d in docs}
@@ -234,7 +235,13 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
     result = []
     seen = set()
     remaining = q.budget
-    for key in sorted(shortlist, key=priority):
+    reranked = sorted(shortlist, key=priority)
+    if trace is not None:
+        # In-process evaluation only. Never include candidate lists in API responses.
+        trace.clear()
+        trace.update(eligible=[d.key for d in docs], channels=dict(ranks), fused=shortlist,
+                     reranked=reranked)
+    for key in reranked:
         d = by_id[key]
         identity = rr.norm(d.body)
         cost = len((d.body + d.locator).encode())
@@ -319,10 +326,14 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> t
     return scores, coverage
 
 
-def search(s: Session, pid: str, q: Query) -> dict:
+def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict:
+    if trace is not None:
+        trace.clear()
     docs = documents(s, pid, q)
     expanded, ambiguous = resolve(s, pid, q, docs)
     if ambiguous:
+        if trace is not None:
+            trace.update(eligible=[d.key for d in docs], ambiguity=ambiguous)
         return {"hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
     scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query)
     fallback = q.mode != "lexical" and not scores
@@ -333,5 +344,5 @@ def search(s: Session, pid: str, q: Query) -> dict:
         if set(docs) != set(current) or resolve(s, pid, q, current) != (expanded, ambiguous):
             raise HTTPException(409, "Search scope changed. Run the search again.")
     effective = q.model_copy(update={"mode": "lexical"}) if fallback and q.mode == "hybrid" else q
-    return {"hits": rank(docs, effective, scores, expanded=expanded), "ambiguity": [],
+    return {"hits": rank(docs, effective, scores, expanded=expanded, trace=trace), "ambiguity": [],
             "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}
