@@ -43,6 +43,10 @@ The fingerprint covers tracked runtime and test inputs on disk. Recollect eviden
 
 ## Review the evidence
 
+Check the original reports before combining runs. A failure, error, skip or disabled count on either the top-level report or an individual suite makes the run incomplete. A case marked failed, skipped, interrupted or with an unknown status cannot establish coverage. Preserve each failed attempt and document the cause, fix and matching retest. Record each earlier unresolved defect even when a later subset passes.
+
+Use synthetic tests for software behavior. Keep automated observations separate from human judgments. A simulated human review cannot fill a human requirement. Compare fixtures and the current candidate with the frozen inputs before using any prior record. Keep pending packets in the private evidence folder without a decision file.
+
 Fill the metadata. Set open_defects to a list of unresolved issues with severity, category, observed behavior and recovery instructions. Use an empty list only after reviewing them. Categories data-loss, unauthorized-disclosure and destructive-change, severity critical or any observation with result critical block release. Other unresolved issues remain pending.
 
 An observation requires expected, observed, reviewer, date, fixture, result, kind, artifact and sha256. The artifact is a nonempty file inside the packet. Use its relative path and SHA-256 digest. Keep failed attempts and reruns. A passing result uses pass. Use human for reviews and the M4 demo, human or measured for other non-live records. Live rows require kind live, simulated false, provider, model and an authorization reference. Use codex_cli and claude_cli for the priority routes. Only independently authorized real operations qualify. The harness does not initiate them. Inspect the supporting files for simulation, hidden failures and omissions before signing.

@@ -135,9 +135,15 @@ def parse_tests(data: bytes, browser: bool):
     passed = set()
     for case in root.iter("testcase"):
         status = "passed"
-        if case.find("failure") is not None or case.find("error") is not None:
+        declared = case.get("status", "").strip().lower()
+        if (
+            case.find("failure") is not None
+            or case.find("error") is not None
+            or declared in {"error", "failed", "failure"}
+        ):
             status = "failed"
-        elif case.find("skipped") is not None or case.get("status") in ("disabled", "notrun"):
+        elif case.find("skipped") is not None or declared not in {"", "run", "pass", "passed", "success"}:
+            # Unknown and interrupted runner states cannot establish coverage.
             status = "skipped"
         counts[status] += 1
         if status == "passed":
@@ -158,7 +164,10 @@ def parse_tests(data: bytes, browser: bool):
         ):
             counts["incomplete"] = 1
     if not counts or any(
-        int(s.get(k, 0)) for s in root.iter("testsuite") for k in ("errors", "failures", "skipped")
+        int(s.get(k, 0))
+        for s in root.iter()
+        if s.tag in {"testsuites", "testsuite"}
+        for k in ("errors", "failures", "skipped", "disabled")
     ):
         counts["incomplete"] = 1
     return passed, dict(counts)
@@ -182,6 +191,8 @@ def valid_record(key, record):
             and filled(record, "provider", "model", "authorization")
             and record["provider"].strip().lower() not in {"stub", "fake", "simulated", "mock", "fixture"}
         )
+    if record.get("kind") == "human" and record.get("simulated", False) is not False:
+        return False
     if key.endswith("-review") or key == "m4-demo":
         return record.get("kind") == "human"
     return record.get("kind") in {"human", "measured"}
@@ -189,9 +200,7 @@ def valid_record(key, record):
 
 def assess(manifest, docker: bytes, browser: bytes, build: str):
     """A local reviewer attests observations. A digest binds approval to the reviewed packet."""
-    problems = [
-        field for field in ("fixture", "environment", "tested_at", "reviewer") if not filled(manifest, field)
-    ]
+    problems = [field for field in ("fixture", "environment", "tested_at", "reviewer") if not filled(manifest, field)]
     if manifest.get("candidate") != build:
         problems.append("candidate mismatch")
     if manifest.get("database") != "docker-pgvector":

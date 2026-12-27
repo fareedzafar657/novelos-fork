@@ -143,8 +143,33 @@ def test_failed_fixture_restores_settings(monkeypatch):
 def test_missing_proof_and_truncated_reports_cannot_clear_release(tmp_path, evidence):
     (tmp_path / "local").unlink()
     assert check(tmp_path, evidence)["decision"] == "pending"
-    assert ws.parse_tests(b'<testsuite tests="2"><testcase name="test_one"/></testsuite>', False)[1][
-        "incomplete"
-    ]
+    assert ws.parse_tests(b'<testsuite tests="2"><testcase name="test_one"/></testsuite>', False)[1]["incomplete"]
     with pytest.raises(ValueError):
         ws.parse_tests(b"<testsuite>", False)
+
+
+@pytest.mark.parametrize("counter", ["errors", "failures", "skipped", "disabled"])
+def test_aggregate_only_gap_prevents_approval(tmp_path, evidence, counter):
+    path = tmp_path / "browser.xml"
+    data = f'<testsuites {counter}="1">'.encode() + path.read_bytes() + b"</testsuites>"
+    path.write_bytes(data)
+    evidence["browser_sha256"] = ws.sha(data)
+    assert check(tmp_path, evidence)["decision"] == "pending"
+
+
+@pytest.mark.parametrize("status", ["failed", "error", "skipped", "interrupted", "unknown"])
+def test_nonpassing_status_cannot_supply_required_case(tmp_path, evidence, status):
+    path = tmp_path / "docker.xml"
+    data = path.read_bytes().replace(b"<testcase ", f'<testcase status="{status}" '.encode(), 1)
+    path.write_bytes(data)
+    evidence["docker_sha256"] = ws.sha(data)
+    assert check(tmp_path, evidence)["decision"] == "pending"
+
+
+def test_simulated_human_review_and_replaced_proof_are_withheld(tmp_path, evidence):
+    row = evidence["observations"]["privacy-review"]
+    row["simulated"] = True
+    assert check(tmp_path, evidence)["decision"] == "pending"
+    row["simulated"] = False
+    (tmp_path / "local").write_bytes(b"changed")
+    assert check(tmp_path, evidence)["decision"] == "pending"
