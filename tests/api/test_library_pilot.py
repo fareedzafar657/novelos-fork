@@ -45,8 +45,7 @@ def snapshot(client, release, claims):
     return view
 
 
-@pytest.mark.parametrize("order", ["AB", "BA"])
-def test_library_pilot(client, project, order):
+def build_pilot(client, project, order):
     base = ok(client.post(LIB, json=dict(STARTER, name="Training library")))
     uid = base["universe_id"]
     url = f"{LIB}/{uid}/evidence"
@@ -109,6 +108,12 @@ def test_library_pilot(client, project, order):
     assert ok(client.get(control))["current"] == second
     assert apply(client, paths["B"], "defer")["current"] == first
     assert apply(client, paths["B"], "adopt")["current"] == second
+    return paths, other, first, second, date, ridge, technique, conflict
+
+
+@pytest.mark.parametrize("order", ["AB", "BA"])
+def test_library_pilot(client, project, order):
+    paths, other, first, second, date, ridge, technique, conflict = build_pilot(client, project, order)
     for name in order:
         path = paths[name]
         state = ok(client.get(path))

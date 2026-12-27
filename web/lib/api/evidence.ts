@@ -3,6 +3,7 @@ import { api } from "@/lib/api";
 export type SelectionRef = { number: number; revision: number; start: number; quote: string };
 export type Inquiry = { query: string; candidate?: string; anchor?: SelectionRef; chapter?: number; branch: string; perspective: string };
 type Citation = {
+  selected?: boolean; superseded?: boolean;
   locator: string; preview?: string; value?: string; family?: string; basis?: string; rank?: number;
   quality?: number; origin?: string; copied_from?: string; direct?: boolean; box?: number[]; unseen?: string;
 };

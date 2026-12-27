@@ -57,6 +57,13 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
   const [highlight, setHighlight] = useState(true);
   const pack = answer?.pack;
   const queryInput = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
+  function invalidate() {
+    request.current++;
+    setAnswer(undefined);
+    setBusy(false);
+    setError("");
+  }
   useEffect(() => { if (anchor) queryInput.current?.focus({ preventScroll: true }); }, [anchor]);
   useEffect(() => {
     mark?.(!!pack?.findings.some(f => !f.decision || f.decision.action === "appeal") && highlight && !stale);
@@ -64,17 +71,20 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
 
   async function run(inquiry: Inquiry, issue?: Issue, decision?: Ruling) {
     if (busy) return;
+    const token = ++request.current;
     setBusy(true);
     setError("");
     if (!issue) setAnswer(undefined);
     try {
       const result = issue && decision ? await evidenceApi.review(id, inquiry, issue, decision) : await evidenceApi.ask(id, inquiry);
+      if (token !== request.current) return;
       setAnswer({ pack: result, inquiry });
       if (!issue) setTab(result.cards[0]?.view ?? tabs[3]);
     } catch (e) {
+      if (token !== request.current) return;
       setAnswer(undefined);
       setError(String(e));
-    } finally { setBusy(false); }
+    } finally { if (token === request.current) setBusy(false); }
   }
 
   return (
@@ -86,7 +96,9 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
       </div>
       {anchor && <blockquote className="my-2 max-h-24 overflow-auto italic">{anchor.quote}</blockquote>}
       {stale ? <p role="alert">The chapter changed. Close this review and select the saved text again.</p> : <>
-        <form className="mt-3" onSubmit={e => {
+        <form className="mt-3" onChange={e => {
+          if (!(e.target instanceof HTMLInputElement && e.target.type === "checkbox")) invalidate();
+        }} onSubmit={e => {
           e.preventDefault();
           void run({ query: question, anchor, candidate: candidate.trim() || undefined, chapter: chapter ? Number(chapter) : undefined, branch, perspective });
         }}>
@@ -127,12 +139,14 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
           {tab !== tabs[3] && !pack.cards.some(c => c.view === tab) && <p>No matching {tab.toLowerCase()} evidence.</p>}
           {pack.cards.filter(c => c.view === tab).map(c =>
             <article key={c.id} className="border-t border-rule py-3">
-              <strong className="text-ink">{c.title} · {c.status}</strong>
+              <strong className="text-ink">{c.title} · {c.status === "verified" ? "verified source claim" : c.status}</strong>
               <p>{c.value}</p><p className="text-muted">{c.reason}</p>
               <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
                 {c.citations.map((s, i) =>
                   <details key={i} className="mt-2 rounded-lg border border-rule p-2">
                     <summary className="cursor-pointer font-medium">{s.locator}</summary>
+                    {s.superseded && <p>Earlier account superseded in this release</p>}
+                    {s.selected && <p>Selected for this fact</p>}
                     {s.family && <p>{s.family} · {s.basis} · rank {s.rank} · quality {s.quality}%</p>}
                     {s.origin && <p>Origin {s.origin.slice(0, 10)} · {s.copied_from ? "copy" : s.direct ? "direct" : "indirect"}</p>}
                     {s.unseen && <p>Unseen source · {s.unseen}</p>}

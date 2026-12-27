@@ -190,13 +190,27 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
                 continue
             accounts.sort(key=lambda a: (a["id"] != f["selected"], not a["direct"], a["origin"]))
             selected = next((a for a in accounts if a["id"] == f["selected"]), None)
+            replaced = {a["replaces"] for a in accounts if a["replaces"]}
+            reason = "Excluded from canon." if fan else f"{f['reason']} Independent primary origins: {f['support']}."
+            status = "fanon" if fan else f["status"]
+            if selected and status == "verified":
+                # Ranking also searches old editions and alternatives. Even a full
+                # lexical match is not proof that a proposed answer follows.
+                terms = retrieval.tokens(q.query) - {"do", "does"}
+                claim = " ".join([title, selected["value"], *selected["aliases"]])
+                if not terms or not terms <= retrieval.tokens(claim):
+                    status = "related evidence"
+                    reason = "Partial match only. Leave unsupported details unknown. " + reason
+                    gaps.append(f"{title} does not cover all terms in the question.")
+                else:
+                    reason = "Verification applies only to this recorded fact. " + reason
             if len(accounts) > 8:
                 gaps.append("More accounts exist. Open library review to inspect all editions.")
             card = {"id": key, "title": title, "view": "Fanon" if fan else "Canon",
                     "value": "Reference only" if fan else selected["value"] if selected else "Unresolved",
-                    "status": "fanon" if fan else f["status"],
-                    "reason": "Excluded from canon." if fan else f"{f['reason']} Independent primary origins: {f['support']}.",
-                    "citations": [preview(a) for a in accounts[:8]]}
+                    "status": status, "reason": reason,
+                    "citations": [dict(preview(a), selected=a["id"] == f["selected"],
+                                       superseded=a["id"] in replaced) for a in accounts[:8]]}
             if not include("cards", card) or fan:
                 continue
             if not selected or not selected["direct"]:
