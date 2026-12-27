@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlmodel import Session, select
 
 from ..models import Chapter, WorldTimeline
-from ..models.world_events import Event, Historical, World, clock
+from ..models.world_events import Event, Historical, Journey, World, clock
 
 Window = tuple[datetime, datetime]
 
@@ -133,13 +133,21 @@ def active(record: Historical, window: Window | None) -> str:
 def events_report(world: World, anchors: dict[str, tuple[int, set[str]]]) -> list[dict]:
     events = {e.id: e for e in world.events}
     places = {p.id: p for p in world.places}
+    from . import travel
+
+    trips: dict[str, list[Journey]] = {}
+    for journey in world.journeys:
+        if journey.attendance:
+            trips.setdefault(journey.attendance, []).append(journey)
     pending = dict(events)
     reports: dict[str, dict] = {}
     while pending:
         ready = [
             e
             for e in pending.values()
-            if not any(k in pending for k in e.requires) and not (e.kind == "read" and e.about in pending)
+            if not any(k in pending for k in (*e.requires, *e.alternatives))
+            and not (e.kind == "read" and e.about in pending)
+            and not any(t.departure in pending or t.lesson in pending for t in trips.get(e.id, []))
         ]
         if not ready:
             for e in pending.values():
@@ -159,6 +167,38 @@ def events_report(world: World, anchors: dict[str, tuple[int, set[str]]]) -> lis
             checks = []
             if not when:
                 checks.append(result("uncertain", "Date not established.", e.evidence))
+            for trip in trips.get(e.id, []):
+                # A missed appointment invalidates attendance, never the scheduled lesson itself.
+                lesson = events.get(trip.lesson or "")
+                departure = events.get(trip.departure)
+                if (
+                    not lesson
+                    or lesson.kind != "lesson"
+                    or e.kind != "training"
+                    or not departure
+                    or (departure.actor and departure.actor != e.actor)
+                    or not when
+                    or not lesson.earliest
+                    or when[0] < clock(lesson.earliest)
+                ):
+                    checks.append(
+                        result("uncertain", "Verify the lesson, trainee and training time.", trip.evidence)
+                    )
+                    continue
+                states = {k: reports[k]["status"] if k in reports else "uncertain" for k in events}
+                report = travel.evaluate(world, trip, states)
+                check = report["checks"].get("lesson", report)
+                status = check["status"]
+                if status == "possible" and not check.get("guaranteed"):
+                    status = "uncertain"
+                checks.append(
+                    result(
+                        status,
+                        "Training requires reaching the lesson. " + check["reason"],
+                        trip.evidence,
+                        lesson.evidence,
+                    )
+                )
             if e.chapter:
                 anchor = anchors.get(e.chapter)
                 if not anchor or anchor[0] != e.revision or (e.scene and e.scene not in anchor[1]):
@@ -176,11 +216,15 @@ def events_report(world: World, anchors: dict[str, tuple[int, set[str]]]) -> lis
                         place.evidence if place else e.evidence,
                     )
                 )
-            for key in e.requires:
+            alternatives: dict[str, str] = {}
+            for key in (*e.requires, *e.alternatives):
                 prev = events.get(key)
                 before = interval(prev)
                 if not before or not when or not prev or prev.kind == "testimony" or key not in reports:
-                    checks.append(result("uncertain", f"Unverified prerequisite {key}.", e.evidence))
+                    if key in e.alternatives:
+                        alternatives[key] = "uncertain"
+                    if key in e.requires:
+                        checks.append(result("uncertain", f"Unverified prerequisite {key}.", e.evidence))
                     continue
                 state = (
                     "impossible"
@@ -189,7 +233,28 @@ def events_report(world: World, anchors: dict[str, tuple[int, set[str]]]) -> lis
                     if before[1] > when[0]
                     else reports[key]["status"]
                 )
-                checks.append(result(state, f"Requires {key} first.", prev.evidence, e.evidence))
+                if key in e.requires:
+                    checks.append(result(state, f"Requires {key} first.", prev.evidence, e.evidence))
+                if key in e.alternatives:
+                    alternatives[key] = state
+            if alternatives:
+                confirmed = [k for k, v in alternatives.items() if v == "possible"]
+                unresolved = [k for k, v in alternatives.items() if v == "uncertain"]
+                status = (
+                    "possible"
+                    if len(confirmed) >= e.needed
+                    else "uncertain"
+                    if len(confirmed) + len(unresolved) >= e.needed
+                    else "impossible"
+                )
+                checks.append(
+                    result(
+                        status,
+                        f"Needs {e.needed} independent event(s). In time: {', '.join(confirmed) or 'none'}. "
+                        f"Unresolved: {', '.join(unresolved) or 'none'}.",
+                        *(events[k].evidence for k in alternatives if k in events),
+                    )
+                )
             if e.kind == "testimony" and (not e.actor or not e.about or e.about not in events):
                 checks.append(result("uncertain", "Witness or subject is missing.", e.evidence))
             if e.kind == "read":

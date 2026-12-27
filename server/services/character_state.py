@@ -34,7 +34,36 @@ def reached(e: Event, at: Event) -> bool:
     return e.id == at.id or end(e) < (at.earliest or "")
 
 
-class History:
+class Evidence:
+    def __init__(self, world: World, reports: list[dict], records: dict):
+        self.events = {e.id: e for e in world.events}
+        self.valid = {r["id"] for r in reports if r["status"] == "possible"}
+        self.load_records(records)
+
+    def load_records(self, records: dict):
+        self.entries = {k: Entry.model_validate(v["entry"]) for k, v in records.items()}
+        self.stale = {
+            k
+            for k, e in self.entries.items()
+            if e.event not in self.valid or records[k]["anchor"] != self.anchor(self.events[e.event])
+        }
+
+        # A stale prerequisite also invalidates changes and reports derived from it.
+        while True:
+            dependents = {k for k, a in self.entries.items() if a.source in self.stale or a.replaces in self.stale}
+            if dependents <= self.stale:
+                break
+            self.stale.update(dependents)
+
+    def anchor(self, e: Event):
+        def snapshot(event: Event):
+            # Keep existing anchors stable when no alternative causes were declared.
+            return event.model_dump(exclude=set() if event.alternatives else {"alternatives", "needed"})
+
+        return [snapshot(e), snapshot(self.events[e.about]) if e.about in self.events else None]
+
+
+class History(Evidence):
     def __init__(self, s: Session, row: WorldTimeline):
         world = World.model_validate(row.data)
         chapters = s.exec(
@@ -46,28 +75,7 @@ class History:
             .execution_options(populate_existing=True)
         ).all()
         self.numbers = {c.id: c.number for c in chapters}
-        self.events = {e.id: e for e in world.events}
-        self.valid = {
-            r["id"]
-            for r in chronology.events_report(world, chronology.anchors(chapters))
-            if r["status"] == "possible"
-        }
-        self.entries = {k: Entry.model_validate(v["entry"]) for k, v in row.perspectives.items()}
-        self.stale = {
-            k
-            for k, e in self.entries.items()
-            if e.event not in self.valid or row.perspectives[k]["anchor"] != self.anchor(self.events[e.event])
-        }
-
-        # A stale prerequisite also invalidates changes and reports derived from it.
-        while True:
-            dependents = {k for k, a in self.entries.items() if a.source in self.stale or a.replaces in self.stale}
-            if dependents <= self.stale:
-                break
-            self.stale.update(dependents)
-
-    def anchor(self, e: Event):
-        return [e.model_dump(), self.events[e.about].model_dump() if e.about in self.events else None]
+        super().__init__(world, chronology.events_report(world, chronology.anchors(chapters)), row.perspectives)
 
     def append(self, item: Entry) -> dict:
         if item.id in self.entries or len(self.entries) >= 1000:

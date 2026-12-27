@@ -28,6 +28,7 @@ function projectNav(id: string): NavGroup[] {
         { href: p, label: "Manuscript", icon: BookOpen, exact: true, also: `${p}/write` },
         { href: `${p}/find`, label: "Find and replace", icon: ArrowSwap },
         { href: `${p}/versions`, label: "Drafts and versions", icon: GitBranch },
+        { href: `${p}/branches`, label: "Branches", icon: GitBranch },
       ],
     },
     {

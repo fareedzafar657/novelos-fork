@@ -70,6 +70,8 @@ class Event(Record):
     birth: Key | None = None
     place: Key | None = None
     requires: list[Key] = Field(default_factory=list, max_length=32)
+    alternatives: list[Key] = Field(default_factory=list, max_length=32)
+    needed: int = Field(default=1, ge=1, le=32)
     about: Key | None = None
     chapter: Key | None = None
     scene: Key | None = None
@@ -77,6 +79,12 @@ class Event(Record):
 
     @model_validator(mode="after")
     def bounds(self):
+        if (
+            len(set(self.alternatives)) != len(self.alternatives)
+            or self.needed > max(1, len(self.alternatives))
+            or set(self.alternatives).intersection(self.requires)
+        ):
+            raise ValueError("Choose enough distinct alternative events for the minimum.")
         if self.latest and (not self.earliest or self.latest < self.earliest):
             raise ValueError("Give an earliest date before the latest date.")
         if (self.chapter is None) != (self.revision is None) or (self.scene and not self.chapter):
@@ -144,6 +152,7 @@ class Journey(Record):
     registration: Key | None = None
     exam: Key | None = None
     lesson: Key | None = None
+    attendance: Key | None = None
     courier: Minutes | None = None
     exception: ExceptionRule | None = None
 

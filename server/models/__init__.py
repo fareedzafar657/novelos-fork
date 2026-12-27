@@ -13,6 +13,7 @@ from .book import (
     PlotThread,
     Project,
 )
+from .branches import StoryBranch
 from .evidence import BookReview, EvidenceClaim, EvidenceManifest, ReviewPolicy
 from .indexes import IndexGeneration, IndexVector
 from .localization import LanguageProfile, Translation
@@ -71,6 +72,7 @@ __all__ = [
     "SourceAsset",
     "SourcePreview",
     "SourceReceipt",
+    "StoryBranch",
     "StoryPolicy",
     "StoryRecord",
     "Thread",

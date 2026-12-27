@@ -7,10 +7,10 @@ import { friendlyError } from "@/lib/errors";
 import example from "./timeline-example.json";
 
 const fields = {
-  events: "kind order earliest latest actor birth place requires about chapter scene",
+  events: "kind order earliest latest actor birth place requires alternatives needed about chapter scene",
   places: "kind aliases territory since until",
   routes: "origin destination via since until minimum maximum distance slow fast rest gate_after gate_latest closes reopens",
-  journeys: "departure route birth registration exam lesson courier exception",
+  journeys: "departure route birth registration exam lesson attendance courier exception",
   skills: "training access resource cost recovery counters",
   uses: "event skill training completed interrupted access available previous restored counter exception",
 };
@@ -28,15 +28,15 @@ type View = {
   report: { chronological: Result[]; narrative: string[]; journeys: Result[]; uses: Result[] };
 };
 const sections = Object.keys(fields) as Section[];
-const links: Record<string, Section> = { birth: "events", place: "places", territory: "places", origin: "places", destination: "places",
+const links: Record<string, Section> = { attendance: "events", birth: "events", place: "places", territory: "places", origin: "places", destination: "places",
   route: "routes", departure: "events", exam: "events", lesson: "events", registration: "events", event: "events",
   skill: "skills", previous: "uses", training: "events", about: "events" };
-const numeric = "order minimum maximum distance slow fast rest gate_after gate_latest courier cost recovery completed available restored".split(" ");
+const numeric = "order needed minimum maximum distance slow fast rest gate_after gate_latest courier cost recovery completed available restored".split(" ");
 const times = "earliest latest since until closes reopens".split(" ");
-const many = "requires aliases via counters".split(" ");
+const many = "requires alternatives aliases via counters".split(" ");
 const names: Record<string, string> = { id: "Stable ID", label: "Name", order: "Narrative order", since: "From",
   until: "Until (exclusive)", gate_after: "Earliest gate (min)", gate_latest: "Latest gate (min)", minimum: "Min minutes", maximum: "Max minutes",
-  slow: "Min speed / hour", fast: "Max speed / hour", courier: "Courier minutes", requires: "Prerequisite IDs",
+  slow: "Min speed / hour", fast: "Max speed / hour", courier: "Courier minutes", requires: "Prerequisite IDs", alternatives: "Alternative event IDs", needed: "Minimum alternatives", attendance: "Training requiring this lesson",
   via: "Landmark IDs", evidence: "Evidence or source locator", completed: "Completed minutes", rest: "Rest minutes",
   recovery: "Recovery minutes", previous: "Prior use", counter: "Counter or none", about: "Related event" };
 const field = "rounded-md border border-rule bg-paper px-2 py-1.5 text-sm text-ink";
