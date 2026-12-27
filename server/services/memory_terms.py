@@ -31,6 +31,13 @@ _VALUES = {
 _FILLER = frozenset("a an the is are was were of in on to at for what which its has made from does have".split())
 
 
+def candidate_terms(query: set[str]) -> set[str]:
+    """Every indirect property match contains a subject or a subject alias."""
+    if len(query) > 12 or query.isdisjoint(_VALUES):
+        return query
+    return query.union(*(_RELATED[t] for t in query & _RELATED.keys()))
+
+
 def related_terms(query: set[str], words: Set[str]) -> set[str]:
     """Return nonliteral query terms supported by a memory, at most once each."""
     if len(query) > 12 or query.isdisjoint(_VALUES):

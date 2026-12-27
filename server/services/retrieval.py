@@ -14,7 +14,7 @@ from sqlmodel import Session, col, select
 
 from .. import llm
 from ..models import Connection, IndexGeneration, IndexVector, Memory, Project, SourceReceipt
-from . import access
+from . import access, pg_candidates
 from . import localization as loc
 from . import release_review as rr
 from . import story_evidence as story
@@ -163,8 +163,9 @@ def tokens(value: str) -> set[str]:
     return words
 
 
-def lexical(docs: list[Document], query: str) -> dict[str, float]:
+def lexical(docs: list[Document], query: str, corpus_size: int | None = None) -> dict[str, float]:
     wanted = tokens(query)
+    total = len(docs) if corpus_size is None else corpus_size
     # Retain only matching terms, not a second copy of the tokenized corpus.
     matches = {}
     freq = Counter()
@@ -176,7 +177,7 @@ def lexical(docs: list[Document], query: str) -> dict[str, float]:
             matches[doc.key] = (sorted(terms), related, len(bag))
             freq.update(terms)
     return {
-        k: sum(math.log1p(len(docs) / freq[t]) * (RELATED_WEIGHT if t in related else 1.0)
+        k: sum(math.log1p(total / freq[t]) * (RELATED_WEIGHT if t in related else 1.0)
                for t in terms) / (1 + size / 60)
         for k, (terms, related, size) in matches.items()
     }
@@ -219,7 +220,7 @@ def ordered(scores: dict[str, float]) -> list[str]:
 
 
 def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "",
-         trace: dict | None = None) -> list[dict]:
+         trace: dict | None = None, corpus_size: int | None = None) -> list[dict]:
     query = expanded or q.query
     terms = loc.fold(query)
     by_id = {d.key: d for d in docs}
@@ -227,7 +228,7 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
         loc.contains(terms, loc.fold(name)) for name in (d.subject, *d.aliases))}
     channels = {}
     if q.mode != "vector":
-        words = lexical(docs, query)
+        words = lexical(docs, query, corpus_size)
         channels["structured"] = sorted(structured, key=lambda k: (-words.get(k, 0), k))[:80]
         channels["lexical"] = ordered(words)
     ranks: dict[str, dict] = defaultdict(dict)
@@ -308,13 +309,15 @@ def resolve(s: Session, pid: str, q: Query, docs: list[Document]) -> tuple[str, 
     return " ".join(expanded), sorted(set(ambiguous))
 
 
-def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> tuple[dict, dict]:
+def semantic_scores(s: Session, pid: str, docs: list[Document], query: str,
+                    scope: pg_candidates.Scope | None = None) -> tuple[dict, dict]:
     scores = {}
     coverage = {}
     queries: dict[tuple, list] = {}
     for kind in ("memory", "library"):
         eligible = [d for d in docs if d.kind == kind and d.embed]
-        if not eligible:
+        database = scope if kind == "memory" else None
+        if not eligible and not (database and database.eligible):
             continue
         generation = active(s, pid, kind)
         if not generation:
@@ -322,6 +325,18 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> t
             continue
         try:
             profile = Profile(**generation.profile)
+            route = (profile.provider, profile.model, profile.version, profile.dimension, profile.languages)
+            if database:
+                with s.begin_nested():
+                    present = database.present(s, generation.id)
+                if not present:
+                    coverage[kind] = "awaiting refresh"
+                    continue
+                queries[route] = encode(s, pid, profile, query, background=False)
+                with s.begin_nested():
+                    matches, coverage[kind] = database.nearest(s, generation.id, queries[route])
+                scores.update(matches)
+                continue
             allowed = {d.fingerprint for d in eligible}
             indexed = set()
             for batch in fingerprint_batches(s, allowed):
@@ -331,7 +346,6 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> t
             if not indexed:
                 coverage[kind] = "awaiting refresh"
                 continue
-            route = (profile.provider, profile.model, profile.version, profile.dimension, profile.languages)
             if route not in queries:
                 queries[route] = encode(s, pid, profile, query, background=False)
             query_vector = queries[route]
@@ -347,20 +361,35 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> t
 def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict:
     if trace is not None:
         trace.clear()
-    docs = documents(s, pid, q)
+    scope = None
+    if (trace is None and q.kind != "library" and q.branch == "main" and q.perspective == "narrator"
+            and s.get_bind().dialect.name == "postgresql"):
+        s.flush()
+        scope = pg_candidates.scope(s, pid, q.agent, q.chapter)
+    # Library aliases still participate in expansion, ambiguity and fusion.
+    selection = q.model_copy(update={"kind": "library"}) if scope else q
+    docs = [] if scope and q.kind == "memory" else documents(s, pid, selection)
     expanded, ambiguous = resolve(s, pid, q, docs)
     if ambiguous:
         if trace is not None:
             trace.update(eligible=[d.key for d in docs], ambiguity=ambiguous)
         return {"hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
-    scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query)
+    scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query, scope)
     fallback = q.mode != "lexical" and not scores
-    if coverage and any(v != "no active index" for v in coverage.values()):
+    if scope or any(v != "no active index" for v in coverage.values()):
         # A grant, release or manuscript may change during a slow provider request.
         s.expire_all()
-        current = documents(s, pid, q)
+        current = [] if scope and q.kind == "memory" else documents(s, pid, selection)
         if set(docs) != set(current) or resolve(s, pid, q, current) != (expanded, ambiguous):
             raise HTTPException(409, "Search scope changed. Run the search again.")
     effective = q.model_copy(update={"mode": "lexical"}) if fallback and q.mode == "hybrid" else q
-    return {"hits": rank(docs, effective, scores, expanded=expanded, trace=trace), "ambiguity": [],
+    total = None
+    if scope:
+        total = len(docs) + scope.count
+        wanted = tokens(expanded) if effective.mode != "vector" else set()
+        for key, body, kind, chapter in scope.candidates(s, wanted, scores):
+            docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
+        if not scope.unchanged(s):
+            raise HTTPException(409, "Search scope changed. Run the search again.")
+    return {"hits": rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total), "ambiguity": [],
             "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}

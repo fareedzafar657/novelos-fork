@@ -9,6 +9,12 @@ Open **Settings → Connections → Search and embedding indexes** and select a 
 - [Story evidence](STORY-EVIDENCE.md) and source availability are checked at read time. Restoring an old generation cannot restore a removed receipt, a withdrawn assertion or an expired permission. Refresh search after changing a book or its grants.
 - Eligible material becomes searchable by keyword immediately. A library account needs source embedding rights to enter a vector build. Derived copies, aligned translations, book exceptions and indirect references without an original remain lexical. The memory encoder takes unassigned facts, preferences and decisions up to 4,000 characters. Mixed-source and dependent records stay lexical.
 
+## Large PostgreSQL books
+
+For main-branch narrator searches with at least 1,000 visible memories, PostgreSQL can select candidates before Python ranks them. The search still counts the full visible corpus for lexical scoring. It retains potential literal and indirect matches, including all non-ASCII passages for Unicode normalization. For indexed memories it computes exact pgvector distances against current eligible content, keeping up to 120 distinct fingerprints and the matching memory IDs. A changed set of visible row versions requires a retry (HTTP 409).
+
+Protected books, books with memories linked to story records, other perspectives and branches, and detailed evaluation traces use the full visibility and ranking path. Library facts still go through release checks. Broad queries and predominantly non-ASCII books may still require scoring most passages. No migration, index rebuild or result cache is required. Sort memory settings apply only inside the search savepoints.
+
 ## Optional semantic search
 
 For a CPU-only installation, start with one encoder loaded and one request at a time. Compare the same short passages in both languages against keyword search. Record the exact model tag, digest and returned vector length before creating the profile. Model download size alone cannot predict peak memory or response time.
