@@ -53,9 +53,12 @@ def evaluate(world: World, states: dict[str, str]) -> list[dict]:
                     *refs,
                     training.evidence if training else "",
                 )
-            if skill.access:
-                status = "uncertain" if use.access is None else "possible" if use.access else "impossible"
-                checks["access"] = result(status, f"Requires {skill.access}.", *refs)
+            for key in ("access", "inheritance", "equipment"):
+                requirement = getattr(skill, key)
+                if requirement:
+                    present = getattr(use, key)
+                    status = "uncertain" if present is None else "possible" if present else "impossible"
+                    checks[key] = result(status, f"Requires {requirement}.", *refs)
             available = use.available
             if use.previous:
                 prev = uses.get(use.previous)

@@ -4,8 +4,12 @@ import json
 import time
 
 import pytest
+from sqlmodel import Session
 
 from server import llm
+from server.db import engine
+from server.models.perspectives import Lens
+from server.services.character_state import History, current
 
 DAY = "0012-10-11T"
 FACT = "Rin arrived at nine."
@@ -100,6 +104,36 @@ def test_directed_history_and_recovery(client, story):
     assert set(view["active"]) == {"steady", "forward", "change"}
     v["revision"] -= 1
     add("race", status=409)
+
+
+def test_trust_does_not_grant_a_secret_across_listeners_or_time(project, story):
+    _root, _ch, _events, version, add = story
+    add("secret", text=SECRET, audience="Jun", setting="private")
+    add("rumor", kind="misinformation", text="The pass is open")
+    add("correct", kind="correction", at="later", replaces="rumor", text="The pass is shut")
+    for key, who, to, score, at in [
+        ("neutral", "Nao", "Mori", 0, "gate"),
+        ("earned", "Nao", "Mori", 4, "later"),
+        ("reverse", "Mori", "Nao", -2, "gate"),
+    ]:
+        add(key, who, "relationship", at, "Shared a watch", audience=to, dimension="trust",
+            layer="perceived", score=score)
+
+    def cues(event, listener, speaker="Nao", setting="private"):
+        lens = Lens(**version, event=event, speaker=speaker, listener=listener, setting=setting)
+        with Session(engine()) as session:
+            history = History(session, current(session, project["id"], lens))
+            return {c["kind"]: c for c in history.cues(lens)}
+
+    late = cues("later", "Mori")
+    assert late["relationship"]["score"] == 4 and late["correction"]["text"] == "The pass is shut"
+    assert "belief" not in late and SECRET not in str(late)
+    earlier = cues("tell", "Mori")
+    assert earlier["relationship"]["score"] == 0 and earlier["belief"]["text"] == "The pass is open"
+    assert "correction" not in earlier and SECRET not in str(earlier)
+    assert cues("later", "Nao", "Mori")["relationship"]["score"] == -2
+    assert cues("later", "Jun")["observation"]["text"] == SECRET
+    assert SECRET not in str(cues("later", "Jun", setting="public"))
 
 
 def test_filtered_dialogue_and_stale_acceptance(client, story, monkeypatch):

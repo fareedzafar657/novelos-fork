@@ -11,8 +11,8 @@ const fields = {
   places: "kind aliases territory since until",
   routes: "origin destination via since until minimum maximum distance slow fast rest gate_after gate_latest closes reopens",
   journeys: "departure route birth registration exam lesson attendance courier exception",
-  skills: "training access resource cost recovery counters",
-  uses: "event skill training completed interrupted access available previous restored counter exception",
+  skills: "training access inheritance equipment resource cost recovery counters",
+  uses: "event skill training completed interrupted access inheritance equipment available previous restored counter exception",
 };
 type Section = keyof typeof fields;
 type Waiver = { scope: string; reason: string; evidence: string };
@@ -109,14 +109,14 @@ function EntryForm({ row, section, world, view, update }: {
             <select className={input} value={waiver?.scope ?? ""} onChange={e => update({ exception: e.target.value ?
               { scope: e.target.value, reason: "", evidence: "" } : null })}>
               <option value="">None</option>
-              {(section === "journeys" ? ["registration"] : ["training", "access", "resource", "recovery", "counter"]).map(s => <option key={s}>{s}</option>)}
+              {(section === "journeys" ? ["registration"] : ["training", "access", "inheritance", "equipment", "resource", "recovery", "counter"]).map(s => <option key={s}>{s}</option>)}
             </select>
           </label>
           {waiver && (["reason", "evidence"] as const).map(k => <input key={k} className={input} placeholder={k}
             aria-label={`Exception ${k}`} value={waiver[k]} onChange={e => update({ exception: { ...waiver, [k]: e.target.value } })} />)}
         </div>;
       }
-      const bool = section === "uses" && ["access", "interrupted"].includes(key);
+      const bool = section === "uses" && ["access", "inheritance", "equipment", "interrupted"].includes(key);
       const num = numeric.includes(key) || (section === "skills" && key === "training");
       const link = !num && links[key];
       const options = key === "kind" ? (section === "places" ? ["territory", "settlement", "landmark"] :

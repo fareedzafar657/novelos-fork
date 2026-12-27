@@ -142,7 +142,7 @@ class Route(Historical):
 class ExceptionRule(Strict):
     reason: Label
     evidence: Label
-    scope: Literal["registration", "training", "access", "resource", "recovery", "counter"]
+    scope: Literal["registration", "training", "access", "inheritance", "equipment", "resource", "recovery", "counter"]
 
 
 class Journey(Record):
@@ -166,6 +166,8 @@ class Journey(Record):
 class Skill(Record):
     training: Minutes | None = None
     access: Label | None = None
+    inheritance: Label | None = None
+    equipment: Label | None = None
     resource: Label | None = None
     cost: Count | None = None
     recovery: Minutes | None = None
@@ -185,6 +187,8 @@ class Use(Record):
     completed: Minutes | None = None
     interrupted: bool = False
     access: bool | None = None
+    inheritance: bool | None = None
+    equipment: bool | None = None
     available: Count | None = None
     previous: Key | None = None
     restored: Count = 0

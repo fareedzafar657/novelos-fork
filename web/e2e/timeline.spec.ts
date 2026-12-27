@@ -1,6 +1,29 @@
 import { expect, test } from "@playwright/test";
 import { createBook } from "./helpers";
 
+test("check inheritance and equipment separately before spending a resource", async ({ page, request }) => {
+  const id = await createBook(request, "Practice checks");
+  const url = `/api/projects/${id}/timeline`;
+  const world = {
+    events: [{ id: "try", label: "Trial", evidence: "Log", actor: "Rin", kind: "use", earliest: "0012-10-10T10:00" }],
+    skills: [{ id: "ring", label: "Ring", evidence: "Rules", inheritance: "Lineage", equipment: "Bell", resource: "Focus", cost: 3 }],
+    uses: [{ id: "attempt", label: "Attempt", evidence: "Log", event: "try", skill: "ring", available: 5 }],
+  };
+  expect((await request.post(url, { data: { world } })).ok()).toBeTruthy();
+  await page.goto(`/p/${id}/timeline`);
+  await page.getByRole("button", { name: /^uses$/i }).click();
+  await page.locator("summary").filter({ hasText: "Attempt" }).click();
+  await page.getByLabel(/^inheritance/i).selectOption("true");
+  const equipment = page.getByLabel(/^equipment/i);
+  await equipment.selectOption("false");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.getByText("impossible", { exact: true }).first()).toBeVisible();
+  await equipment.selectOption("true");
+  await page.getByRole("button", { name: "Save timeline" }).click();
+  await expect(page.getByText(/Remaining · 2/)).toBeVisible();
+  expect((await (await request.get(url)).json()).world.uses[0]).toMatchObject({ inheritance: true, equipment: true });
+});
+
 test("preview a delay, search by alias and save a separate timeline", async ({ page, request }) => {
   page.setDefaultTimeout(30_000);
   const id = await createBook(request, "World timing");

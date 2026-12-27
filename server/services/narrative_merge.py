@@ -158,7 +158,10 @@ class Plan:
                         problems.append(f"{key} needs {dep}.")
         for use in world.uses:
             key = "uses/" + use.id
-            if key in required and lookup[key]["after"]["status"] != "possible" and use.training:
+            if key not in required or not use.training:
+                continue
+            training = lookup[key]["after"].get("checks", {}).get("training")
+            if training and training["status"] != "possible":
                 problems.append(f"{key} needs valid training events/{use.training} before use.")
         for k, a in evidence.entries.items():
             key = "perspectives/" + k

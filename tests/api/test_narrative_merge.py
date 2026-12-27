@@ -132,6 +132,28 @@ def test_cross_branch_approval_and_later_edit(client, story):
     assert client.post(path, json=body).status_code == 409
 
 
+def test_equipment_block_does_not_discredit_valid_training(client, story):
+    root, _ch, a, b, choices = story
+    choices["selected"].append(a + ":events/train")
+    world = ok(client.get(root + "/timeline"))["world"]
+    world["skills"][0].update(inheritance="Gift", equipment="Bell")
+    ok(client.post(root + "/timeline", json={"world": world, "revision": 1}))
+    source = "/api/projects/" + b + "/timeline"
+    view = ok(client.get(source))
+    use = view["world"]["uses"][0]
+    use.update(inheritance=True, equipment=False)
+    ok(client.post(source, json={"world": view["world"], "revision": view["revision"]}))
+    blocked, body = review(client, root, choices)
+    assert any("uses/leap is impossible" in msg for msg in blocked["issues"])
+    assert not any("needs valid training" in msg for msg in blocked["issues"])
+    assert any("equipment" in msg for msg in blocked["warnings"])
+    assert client.post(root + "/merges", json=body).status_code == 409
+    assert ok(client.get(root + "/timeline"))["world"]["events"] == []
+    use["equipment"] = True
+    ok(client.post(source, json={"world": view["world"], "revision": view["revision"] + 1}))
+    assert not review(client, root, choices)[0]["issues"]
+
+
 def test_conflict_adaptation_and_overlap(client, story):
     root, _ch, a, _b, choices = story
     patch(client, root, BASE.replace("No jump.", "No way."))

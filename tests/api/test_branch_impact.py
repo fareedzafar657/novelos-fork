@@ -1,12 +1,22 @@
 """D1. Independent alternatives and explicit approvals against an isolated database."""
 
+import io
+import json
+import sqlite3
+import zipfile
+from contextlib import closing
 from copy import deepcopy
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlmodel import Session, select
+from test_reference_boundaries import NOTE, ON, SECRET, call, receipt
+from test_universe_membership import change
 
 from server.db import engine
-from server.models import Memory, ProjectAccess, ReadingShelf, SourceReceipt, WorldTimeline
+from server.models import Memory, Project, ProjectAccess, ReadingShelf, SourceReceipt, WorldTimeline
+from server.services import backup_policy, branch_books
+from server.services.release_review import digest
 
 
 def ok(response):
@@ -103,6 +113,114 @@ def test_detour_and_independent_training(client, branch):
         client.post(path + "/preview", json={**p, "point": {"chapter": ch["id"], "scene": "missing"}}).status_code
         == 422
     )
+
+
+def test_alternate_courier_preserves_registration_but_not_the_lesson(client, branch):
+    root, _ch, proposal = branch
+    world = ok(client.get(root + "/timeline?variant=detour"))["world"]
+    world["events"].extend([
+        {**record("courier", actor="Nao", kind="delivery", earliest="0012-10-10T10:00"), "evidence": "Signed entry"},
+        record("roster", kind="registration", earliest="0012-10-10T11:00", alternatives=["learn", "courier"]),
+    ])
+    # Arrival alone does not prove registration. A separate delivery supplies the missing cause.
+    ok(client.post(root + "/timeline", json={"world": world, "variant": "courier"}))
+    proposal.update(alternative="courier", selected=["routes/road", "events/roster"])
+
+    def effects():
+        preview = ok(client.post(root + "/branches/preview", json=proposal))
+        return {r["key"]: r["after"] for r in preview["effects"]}
+
+    assert effects()["events/roster"]["status"] == "uncertain"
+    proposal["selected"].append("events/courier")
+    reviewed = effects()
+    assert reviewed["events/roster"]["status"] == "possible"
+    assert "courier" in reviewed["events/roster"]["checks"][0]["reason"]
+    assert reviewed["journeys/team"]["checks"]["registration"]["guaranteed"]
+    assert reviewed["journeys/team"]["checks"]["lesson"]["status"] == "impossible"
+    assert reviewed["uses/move"]["status"] == "impossible"
+    assert reviewed["events/unclear"]["status"] == "uncertain"
+    assert "courier" not in {e["id"] for e in ok(client.get(root + "/timeline"))["world"]["events"]}
+
+
+def test_independent_branch_reopens_without_parent_history(
+    client, project, branch, monkeypatch, tmp_path_factory, record_property
+):
+    root, _ch, proposal = branch
+    release = ok(client.post("/api/universes", json={"format_version": 1, "name": "Practice"}))["id"]
+    change(client, project, release)
+    private = receipt(client, project)
+    call(client, private, "settings", permissions=ON)
+    call(client, private, "save", 1, note=NOTE)
+    observation = {"id": "seen", "event": "leave", "observer": "Nao", "text": "Departed", "kind": "observation",
+                       "approved": True, "evidence": "Gate log"}
+    ok(client.post(root + "/perspectives", json={"entry": observation, "timeline_revision": 1, "revision": 0}))
+    proposal.update(release_id=release, perspective_revision=1)
+
+    def parent_hash():
+        with Session(engine()) as session:
+            state = branch_books.snapshot(session, session.get(Project, project["id"]))
+            timelines = session.exec(select(WorldTimeline).where(
+                WorldTimeline.project_id == project["id"]).order_by(WorldTimeline.variant)).all()
+            return digest([state, [row.model_dump() for row in timelines]])
+
+    path = root + "/branches"
+    before = parent_hash()
+    preview = ok(client.post(path + "/preview", json=proposal))
+    assert SECRET not in str(preview) and not ok(client.get(path))["children"]
+    assert parent_hash() == before
+    record_property("parent_before", before)
+    child = ok(client.post(path, json={"proposal": proposal, "confirmation": preview["confirmation"]}))["id"]
+    target = "/api/projects/" + child
+    origin = ok(client.get(target + "/branches"))["origin"]
+    ok(client.post(target + "/branches/detach", json={"confirmation": origin["confirmation"]}))
+    assert not ok(client.get(path))["children"] and not ok(client.get(target + "/branches"))["origin"]
+    after = parent_hash()
+    record_property("parent_after", after)
+    assert after == before
+    assert ok(client.get(target))["universe"]["release_id"] == release
+    timeline = ok(client.get(target + "/timeline"))
+    checks = timeline["report"]["journeys"][0]["checks"]
+    assert checks["registration"]["guaranteed"] and checks["lesson"]["status"] == "impossible"
+    assert ok(client.get(target + "/perspectives?event=tell"))["active"] == ["seen"]
+
+    # A portable book deliberately carries no local release, timeline or source permissions.
+    archive = client.get(target + "/backup")
+    archive.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
+        for name in z.namelist():
+            payload = z.read(name)
+            for marker in (SECRET, project["id"], release, "Gate log", preview["confirmation"]):
+                assert marker.encode() not in payload
+        record_property("portable_members", json.dumps(z.namelist()))
+    restored = ok(client.post("/api/projects/restore", files={"file": ("practice.zip", archive.content)}))
+    copy = "/api/projects/" + restored["id"]
+    assert restored["id"] != child and ok(client.get(copy))["universe"] is None
+    assert ok(client.get(copy + "/chapters/1"))["text"] == "Depart."
+    assert not ok(client.get(copy + "/timeline"))["world"]["events"]
+
+    # Reopen the encrypted local workspace independently, without switching the running server.
+    folder = tmp_path_factory.mktemp("branch-check")
+    (folder / ".novelos-target").touch()
+    key = Fernet.generate_key()
+    monkeypatch.setenv("NOVEL_OS_BACKUP_DIR", str(folder))
+    monkeypatch.setenv("NOVEL_OS_BACKUP_KEY", key.decode())
+    saved = folder / ok(client.post("/api/setup/backup"))["archive"]
+    offline = folder / "offline"
+    backup_policy._verify(saved, Fernet(key), offline)
+    with closing(sqlite3.connect((offline / "novel_os.db").as_uri() + "?mode=ro", uri=True)) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert not db.execute("SELECT 1 FROM storybranch WHERE project_id=?", (child,)).fetchall()
+        assert not db.execute("SELECT 1 FROM sourcereceipt WHERE scope=?", ("book/" + child,)).fetchall()
+        pin, data, history = db.execute(
+            "SELECT m.release_id, t.data, t.perspectives FROM worldtimeline t "
+            "JOIN universemembership m ON m.project_id=t.project_id WHERE t.project_id=? AND t.variant='main'",
+            (child,),
+        ).fetchone()
+        assert pin == release and json.loads(data) == timeline["world"]
+        assert json.loads(history)["seen"]["entry"]["approved"] is True
+        assert SECRET not in data + history
+        record_property("detached_timeline", digest(json.loads(data)))
+        record_property("release", pin)
 
 
 def test_witness_and_recycle(client, branch):

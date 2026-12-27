@@ -140,6 +140,45 @@ def test_capability_history(name, resource):
     assert checks()[0]["status"] == "impossible"
 
 
+def test_mastery_claim_is_not_completed_training():
+    day = "0012-10-09T"
+    data = {
+        "events": [
+            event("claim", "testimony", day + "09:00", actor="Rin", about="lesson"),
+            event("lesson", "training", day + "08:00", actor="Rin"),
+            event("cast", "use", day + "10:00", actor="Rin"),
+            event("again", "use", day + "10:30", actor="Rin"),
+        ],
+        "skills": [record("step", training=60, inheritance="Gift", equipment="Bell", access="Permit",
+                          resource="chakra", cost=4, recovery=30)],
+    }
+    base = {"skill": "step", "access": True, "training": "lesson", "completed": 60, "inheritance": True, "equipment": True}
+    first = record("one", event="cast", available=7, **base)
+    second = record("two", event="again", previous="one", restored=1, **base)
+
+    def check(**fields):
+        world = World.model_validate({**data, "uses": [first | fields, second]})
+        return evaluate(world, {})["uses"]
+
+    assert [u["remaining"] for u in check()] == [3, 0]
+    for change in ({"training": "claim"}, {"training": None}, {"completed": None},
+                   {"equipment": None}, {"inheritance": None}):
+        one, two = check(**change)
+        assert one["status"] == two["status"] == "uncertain"
+        assert one["remaining"] is two["remaining"] is None
+    for change in ({"equipment": False}, {"inheritance": False}, {"access": False},
+                   {"interrupted": True}, {"completed": 59}, {"available": 3}):
+        one, two = check(**change)
+        assert one["status"] == "impossible" and two["status"] == "uncertain"
+    waiver = {"scope": "equipment", "reason": "Borrowed tool", "evidence": "Loan receipt"}
+    waived = check(equipment=False, exception=waiver)[0]
+    assert waived["checks"]["equipment"]["original"]["status"] == "impossible"
+    assert waived["remaining"] == 3
+    assert check(equipment=False, inheritance=False, exception=waiver)[0]["status"] == "impossible"
+    data["events"][-1]["earliest"] = day + "10:29"
+    assert check()[1]["checks"]["recovery"]["status"] == "impossible"
+
+
 def test_timeline_api_isolation_and_preview(client, project):
     url = "/api/projects/" + project["id"] + "/timeline"
     body = {"world": pilot(), "query": "East Arch", "at": "0012-10-09T00:00"}
