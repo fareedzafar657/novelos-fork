@@ -131,7 +131,7 @@ def author_rulings(session: Session, project_id: str, agent_id: str | None, chap
 
 def build(session: Session, project_id: str, agent: Agent, task: str, chapter: int | None,
           instruction: str = "", transcript: str = "", task_spec: str = "", *,
-          thread_id: str | None = None) -> ContextPack:
+          thread_id: str | None = None, temporary: bool = False) -> ContextPack:
     p = access.policy(session, project_id)
     if p:
         scope = access.scope_for(session, p, agent.id, chapter, task)
@@ -144,7 +144,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         prev = session.exec(select(Chapter).where(Chapter.project_id == project_id,
                                                   Chapter.number == chapter - 1)).first()
 
-    sys_parts = [role_prompt(agent.role, with_contract=task not in ("chat",))]
+    sys_parts = [role_prompt(agent.role, with_contract=not temporary and task not in ("chat",))]
     if agent.brief:
         sys_parts.append(f"## Your brief from the author\n{agent.brief}")
     if agent.use_voice_dna and task in VOICE_TASKS:
@@ -177,7 +177,8 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
     query = " ".join(x for x in [instruction, ch.synopsis if ch else "", _beats_text(ch.beats) if ch else ""] if x)
     # Bi-temporal cut: the book as it stands at the chapter being written.
     memories = mem.recall(session, project_id, query or (ch.title if ch else task), agent_id=agent.id,
-                          chapter=chapter, k=12, as_of=chapter, touch=task not in ("check", "voice"))
+                          chapter=chapter, k=12, as_of=chapter, touch=not temporary and task not in ("check", "voice"),
+                          local_only=temporary)
     ruled = {m.id for m in rulings}
     memories = [m for m in memories if m.id not in ruled]
     if memories:
@@ -199,7 +200,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         user_parts.append(f"## End of the previous chapter (ch {prev.number})\n...{last_words(prev.text)}")
 
     hay = " ".join([query, (ch.text[-6000:] if ch and ch.text else ""), instruction, transcript])
-    if task in ("draft", "revise", "edit", "voice"):
+    if temporary or task in ("draft", "revise", "edit", "voice"):
         from ..services.localization import writing_guide
 
         terminology = writing_guide(session, project_id, hay)
@@ -218,7 +219,7 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         user_parts.append("## Open plot threads\n" + "\n".join(
             f"- {t.name} ({t.kind})" for t in threads))
 
-    if task in ("edit", "revise", "check", "voice") and ch and ch.text:
+    if not temporary and task in ("edit", "revise", "check", "voice") and ch and ch.text:
         user_parts.append(f"## Current chapter text\n{ch.text}")
     if transcript:
         user_parts.append(f"## Recent conversation in the writers' room\n{transcript}")

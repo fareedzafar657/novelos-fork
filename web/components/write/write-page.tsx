@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Chevron } from "@/components/ui/arrows";
+import type { Options } from "./mode-switcher";
 import ChapterAgentPanel from "@/components/agents/chapter-panel";
 import { fmt, StatusDot } from "@/components/manuscript/bits";
 import { Binder } from "@/components/manuscript/binder";
@@ -57,6 +58,8 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
   const search = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
+  const [options, change] = useState<Options>({ mode: "manual" });
+  const locked = !!options.protected;
   const [mode, setMode] = useState<Mode>(() => (["plan", "write", "revise"].includes(search.get("mode") ?? "") ? search.get("mode") as Mode : "write"));
   const [binderOpen, setBinderOpen] = useState(true);
   // Below the inline breakpoints, binder / suggestions / agents open as drawers.
@@ -121,6 +124,7 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
+        if (locked) return;
         setMode("revise");
         setSuggestTick((t) => t + 1); // ask the Editor now (Ctrl+Shift+E)
         return;
@@ -131,7 +135,7 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [flush, id, n, prev, next, qc, router, toast]);
+  }, [flush, id, n, prev, next, qc, router, toast, locked]);
 
   // ---- Editor suggestions (Revise mode) -----------------------------------------
   const suggestions = useSuggestions(id, n);
@@ -158,7 +162,7 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
           <Chevron className="h-3.5 w-3.5 text-muted" />
           <span className="truncate font-semibold text-ink">Chapter {n}</span>
         </nav>
-        <Tabs base="chapter-mode" label="Mode" items={MODES} value={mode} onChange={setMode}
+        <Tabs base="chapter-mode" label="Chapter view" items={MODES} value={mode} onChange={setMode}
           className="flex rounded-[10px] bg-sheet p-0.5"
           tabClassName={(on) => clsx("h-8 rounded-[8px] px-3.5 text-[13px] font-semibold capitalize transition-colors",
             on ? "bg-paper text-ink shadow-[0_1px_2px_rgba(20,19,26,0.08)]" : "text-body hover:text-ink")} />
@@ -171,13 +175,13 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
             ? <span role="status" className="text-muted">Saved on device · server confirmation pending</span>
             : <SaveIndicator state={save} />}
           <span className="hidden text-body sm:inline"><span className="font-semibold text-ink">{fmt(words)}</span> / {fmt(c?.target_words ?? 0)}</span>
-          {mode === "revise" && c && (
+          {mode === "revise" && !locked && c && (
             <button type="button" onClick={() => setSheet("suggestions")} aria-label="Editor suggestions" aria-haspopup="dialog"
               className="rounded-[8px] p-1.5 text-gall hover:bg-wash xl:hidden">
               <Sparkles className="h-4 w-4" strokeWidth={1.75} />
             </button>
           )}
-          <button type="button" onClick={() => setSheet("agents")} aria-label="Chapter agents" aria-haspopup="dialog"
+          <button type="button" disabled={locked} onClick={() => setSheet("agents")} aria-label="Chapter agents" aria-haspopup="dialog"
             className="rounded-[8px] p-1.5 text-muted hover:bg-sheet hover:text-ink 2xl:hidden">
             <Bot className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -233,10 +237,11 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
                   <StatusDot status={c.status} /> {c.status}{c.pov && <> · {c.pov}</>}
                 </p>
                 {mode === "plan" && <PlanFields id={id} c={c} queue={queue} />}
-                {mode === "revise" && <ChapterFindings id={id} n={n} />}
+                {(mode === "revise" || (mode === "write" && options.mode === "manual" && options.checks)) && <ChapterFindings id={id} n={n} />}
                 {/* Kept mounted in Plan mode so unsaved prose never resets. */}
                 <div className={mode === "plan" ? "hidden" : undefined}>
-                  <ProseEditor evidence={c.revision == null ? undefined : { id, number: n, revision: c.revision, ready: save === "saved" || save === "idle" }}
+                  <ProseEditor writing={{ chapterId: c.id, options, change, onApplied }}
+                    evidence={c.revision == null ? undefined : { id, number: n, revision: c.revision, ready: save === "saved" || save === "idle" }}
                     initialDoc={c.doc} initialText={c.text} onChange={onEditorChange}
                     highlights={highlights} activeHighlight={activeSugg} onHighlightClick={setActiveSugg} />
                 </div>
@@ -244,22 +249,22 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
             )}
           </div>
         </div>
-        {mode === "revise" && c && (
+        {mode === "revise" && !locked && c && (
           <SuggestionsPanel id={id} n={n} items={openSugg} activeId={activeSugg} onActive={setActiveSugg}
             beforeAction={flush} onApplied={onApplied} quiet={quiet} typedAt={typedAt} requestTick={suggestTick} />
         )}
-        <div className="hidden 2xl:flex">{c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}</div>
+        <div className="hidden 2xl:flex">{!locked && c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}</div>
       </div>
 
       <Drawer open={sheet === "binder"} onClose={() => setSheet(null)} side="left" label="Chapters" showClose={false} width="w-[232px]">
         <Binder projectId={id} chapters={rows} current={n} open onToggle={() => setSheet(null)} beforeDelete={flush} />
       </Drawer>
-      <Drawer open={sheet === "suggestions" && mode === "revise" && !!c} onClose={() => setSheet(null)} side="bottom" label="Editor suggestions">
+      <Drawer open={sheet === "suggestions" && !locked && mode === "revise" && !!c} onClose={() => setSheet(null)} side="bottom" label="Editor suggestions">
         <SuggestionsPanel id={id} n={n} items={openSugg} activeId={activeSugg} onActive={setActiveSugg}
           beforeAction={flush} onApplied={onApplied} inDrawer quiet={quiet} typedAt={typedAt} requestTick={suggestTick} />
       </Drawer>
       <Drawer open={sheet === "agents"} onClose={() => setSheet(null)} side="right" label="Chapter agents" width="w-[min(360px,92vw)]">
-        {c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}
+        {!locked && c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}
       </Drawer>
     </div>
   );

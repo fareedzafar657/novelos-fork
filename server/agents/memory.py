@@ -207,7 +207,7 @@ def score_memories(cands: list[Memory], query: str, chapter: int | None = None,
 
 def recall(session: Session, project_id: str, query: str, agent_id: str | None = None,
            chapter: int | None = None, k: int = 12, touch: bool = True,
-           as_of: int | None = None) -> list[Memory]:
+           as_of: int | None = None, *, local_only: bool = False) -> list[Memory]:
     """Ranked memories. as_of is a chapter cut: only facts valid at that chapter
     are considered. None means the present (superseded facts are left out)."""
     p = access.policy(session, project_id)
@@ -232,7 +232,7 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
         return []
     from ..services import retrieval
 
-    if retrieval.active(session, project_id, "memory") and query.strip():
+    if not local_only and retrieval.active(session, project_id, "memory") and query.strip():
         # Only rank the original time- and agent-filtered candidate set.
         request = retrieval.Query(query=query.strip()[:600], mode="hybrid", kind="memory",
                                   chapter=as_of if as_of is not None else chapter, agent=agent_id or "",
@@ -246,7 +246,7 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
             baseline.extend(session.exec(stmt.where(col(Memory.id).in_(missing))).all())
         picked = sorted(baseline, key=lambda m: order.get(m.id, len(order)))[:k]
     else:
-        qvec = _embed(session, query, project_id) if any(m.embedding for m in cands) else None
+        qvec = _embed(session, query, project_id) if not local_only and any(m.embedding for m in cands) else None
         picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
     if touch and picked:
         ts = now()

@@ -1,5 +1,6 @@
 "use client";
 
+import { ModeSwitcher, type Writing } from "@/components/write/mode-switcher";
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type JSONContent } from "@tiptap/react";
 import { BlockIdentity } from "./block-identity";
@@ -64,8 +65,9 @@ export function docToText(doc: JSONContent): string {
 
 export default function ProseEditor({
   initialDoc, initialText, onChange, placeholder = "Begin the chapter…",
-  evidence, highlights, activeHighlight = null, onHighlightClick,
+  writing, evidence, highlights, activeHighlight = null, onHighlightClick,
 }: {
+  writing?: Writing;
   evidence?: { id: string; number: number; revision: number; ready: boolean };
   initialDoc: Record<string, unknown>;
   initialText: string;
@@ -121,6 +123,7 @@ export default function ProseEditor({
         .prose-book ul { list-style: disc; padding-left: 1.4em; } .prose-book ol { list-style: decimal; padding-left: 1.4em; }
         .prose-book hr { border: 0; text-align: center; margin: 2em 0; } .prose-book hr::after { content: "* * *"; color: var(--color-muted); }
       `}</style>
+      {editor && evidence && writing && <ModeSwitcher editor={editor} serialize={docToText} text={initialText} {...evidence} {...writing} />}
       {editor && evidence && <div className="sticky top-0 z-10 mb-3 bg-sheet py-1 text-[13px]">
         <button type="button" className="rounded-lg border border-rule px-3 py-1.5 font-semibold"
           onMouseDown={e => e.preventDefault()} onClick={() => {

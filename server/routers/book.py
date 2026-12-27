@@ -28,12 +28,13 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.suggest_extra import Suggestion
-from ..services import access, retention, story_evidence
+from ..services import access, retention, story_evidence, writing_modes
 from ..services import book as svc
 from ..services.continuity import continuity_findings
 from ..services.revisions import WriteGuard, guard, receipt
 from .projects import ProjectOut, get_project
 from .projects import _out as project_out
+from .universes import private
 
 router = APIRouter(tags=["book"])
 P = "/projects/{project_id}"
@@ -181,15 +182,56 @@ def read_chapter(project_id: str, n: int, session: Session = Depends(get_session
     return _row(_chapter(session, project_id, n), _agent_names(session, project_id), full=True)
 
 
+WRITING = P + "/chapters/{n}/writing"
+
+
+@router.post(WRITING + "/enter", dependencies=[Depends(private)])
+def enter_mode(project_id: str, n: int, body: writing_modes.Transition, session: Session = Depends(get_session)):
+    _, agent = writing_modes.authorize(session, project_id, n, body)
+    return {"mode": body.mode, "agent": agent.name if agent else None}
+
+
+@router.post(WRITING + "/start", dependencies=[Depends(private)])
+def start_writing(project_id: str, n: int, body: writing_modes.Command, session: Session = Depends(get_session)):
+    return writing_modes.start(session, project_id, n, body)
+
+
+@router.post(WRITING + "/result", dependencies=[Depends(private)])
+def writing_result(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+    return writing_modes.result(session, project_id, n, body)
+
+
+@router.post(WRITING + "/discard", dependencies=[Depends(private)])
+def discard_writing(project_id: str, n: int, body: writing_modes.Ticket):
+    writing_modes.discard(project_id, n, body)
+    return {"discarded": True}
+
+
+@router.post(WRITING + "/accept", response_model=ChapterOut, dependencies=[Depends(private)])
+def accept_writing(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+    entry, ch, updated, doc = writing_modes.accept(session, project_id, n, body)
+    patch = ChapterPatch(text=updated, doc=doc,
+                         expected_revision=entry.command.revision, chapter_id=ch.id,
+                         operation_id=entry.run_id)
+    return _save_chapter(project_id, n, patch, session, entry)
+
+
 @router.patch(P + "/chapters/{n}", response_model=ChapterOut)
 def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session = Depends(get_session)):
+    return _save_chapter(project_id, n, body, session)
+
+
+def _save_chapter(project_id: str, n: int, body: ChapterPatch, session: Session,
+                  proposal: writing_modes.Preview | None = None):
     c = _chapter(session, project_id, n)
     if not guard(session, c, body, "patch"):
         return _row(c, _agent_names(session, project_id), full=True)
     data = body.model_dump(exclude_unset=True, exclude={*WriteGuard.model_fields, "preserve_previous"})
     if any(v is None for k, v in data.items() if k != "assigned_agent_id"):
         raise HTTPException(422, "Chapter fields cannot be null.")
-    if body.preserve_previous:
+    if proposal:
+        svc.snapshot(session, c, note="Before " + proposal.command.mode)
+    elif body.preserve_previous:
         svc.snapshot(session, c, note="Before resolving conflict")
     if "text" in data and data["text"] != c.text:
         retention.preserve_scenes(session, c, data["text"])
@@ -200,6 +242,10 @@ def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session
         if k == "assigned_agent_id" and v == "":
             v = None
         setattr(c, k, v)
+    if proposal:
+        version = svc.snapshot(session, c, kind="revision", note="Accepted " + proposal.command.mode,
+                               produced_by="agent:" + proposal.agent)
+        version.model = proposal.model
     if "text" in data:
         story_evidence.scan(session, c)
         c.word_count = svc.word_count(c.text)
