@@ -19,9 +19,18 @@ type Report={deferred?:boolean;fingerprint?:string;complete:boolean;ran:string[]
   trigger:string;at:number;failed:boolean;covered:number[];turns:Entry[];
   skipped:{chapter:number;reason:string}[];findings:{chapter:number|null;message:string}[]
 }>};
+const criteria = {
+  voice: "Voice", motivation: "Motivation", emotion: "Emotional credibility",
+  dialogue: "Dialogue", pacing: "Pacing", setup: "Setup", payoff: "Payoff",
+};
+type Choice = {
+  chapter: string; versions: string[]; preference: string; reason: string; edits: string;
+  setting?: string; phase?: string; criteria?: Record<string, string>; origins?: string[][];
+  false_alarms?: number | null; editing_seconds?: number | null;
+};
 type Book={fingerprint:string;serial:number;stale:boolean;rules:Record<string,Rule>;turns:Turn[];
   chapters:{id:string;revision:number;number:number;title:string;scene:number;paragraph:number}[];
-  report:Report|null;choices:{chapter:string;versions:string[];preference:string;reason:string;edits:string}[]};
+  report:Report|null;choices:Choice[]};
 const options=(values:string[])=>values.map(x=><option key={x}>{x}</option>);
 function useTiming(id:string){
   return useQuery({queryKey:["review-timing",id],queryFn:()=>api.get<Record<string,number>>(root(id)+"/timing"),staleTime:30000});
@@ -94,33 +103,67 @@ export function useProposalReview(id:string,chapter:string,proposal?:string,anch
 
 function Blind({id,chapter,data,refresh}:{id:string;chapter:string;data:Book;refresh:()=>Promise<void>}){
   const [pair,setPair]=useState<{id:string;text:string}[]>([]);
-  const [preference,setPreference]=useState("tie");
-  const [reason,setReason]=useState("");
-  const [edits,setEdits]=useState("");
+  const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const url=root(id)+"/blind/"+chapter;
-  async function run(save:boolean){
+  async function run(form?:FormData){
+    if(busy)return;
+    setBusy(true);
     setError("");
     try{
-      if(!save){setReason("");setEdits("");setPreference("tie");setPair(await api.get(url));return;}
-      await api.post(url,{versions:pair.map(v=>v.id),preference,reason,edits});
-      setPair([]);setReason("");setEdits("");await refresh();
-    }catch(e){setError(friendlyError(e));}
+      if(!form){setPair(await api.get(url));return;}
+      const count=(name:string)=>form.get(name) ? Number(form.get(name)) : null;
+      await api.post(url,{
+        versions:pair.map(v=>v.id),preference:form.get("preference"),reason:form.get("reason"),edits:form.get("edits"),
+        criteria:Object.fromEntries(Object.keys(criteria).filter(k=>form.get(k)).map(k=>[k,form.get(k)])),
+        setting:form.get("setting")||null,phase:form.get("phase")||null,
+        false_alarms:count("alarms"),editing_seconds:count("seconds"),
+      });
+      setPair([]);await refresh();
+    }catch(e){setError(friendlyError(e));}finally{setBusy(false);}
   }
   return <details className={card}><summary className="cursor-pointer font-semibold">Blind comparison</summary>
     <p>Compare two saved versions of the selected chapter for voice and emotional credibility.</p>
-    <button className={btn} onClick={()=>void run(false)}>Draw anonymous versions</button>
-    {!!pair.length && <>
+    {!pair.length && <button className={btn} disabled={busy} onClick={()=>void run()}>Draw anonymous versions</button>}
+    {!!pair.length && <form className="space-y-3" onSubmit={e=>{
+      e.preventDefault();
+      void run(new FormData(e.currentTarget));
+    }}>
       <div className="grid gap-3 md:grid-cols-2">{pair.map((v,i)=><section key={v.id} className={card}>
         <strong>{i?"B":"A"}</strong><p className="max-h-72 overflow-auto whitespace-pre-wrap">{v.text}</p>
       </section>)}</div>
-      <div className={group}><label>Preference <select className={field} value={preference} onChange={e=>setPreference(e.target.value)}>{options(["tie","A","B"])}</select></label>
-        <input className={field} placeholder="Why this version?" aria-label="Preference reason" value={reason} onChange={e=>setReason(e.target.value)}/>
-        <input className={field} placeholder="Edits needed" aria-label="Edits needed" value={edits} onChange={e=>setEdits(e.target.value)}/>
-        <button className={btn} disabled={!reason.trim()} onClick={()=>void run(true)}>Record preference</button></div>
-    </>}
+      <fieldset disabled={busy} className="space-y-3">
+        <legend>Optional review details</legend>
+        <div className={group}>
+          <label>Exchange <select name="setting" className={field}><option value="">Unspecified</option>{options(["public","private"])}</select></label>
+          <label>Branch merge <select name="phase" className={field}><option value="">Unspecified</option>{options(["before","after"])}</select></label>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {Object.entries(criteria).map(([key,label])=><label key={key} className="flex items-center justify-between gap-2">
+            {label} <select className={field} name={key}><option value="">Not rated</option>{options(["A","B","tie"])}</select>
+          </label>)}
+        </div>
+        <div className={group}>
+          <label>False alarms <input type="number" className={field+" w-24"} name="alarms" min={0}/></label>
+          <label>Editing time in seconds <input type="number" className={field+" w-28"} name="seconds" min={0}/></label>
+          <input className={field} placeholder="Edits needed" aria-label="Edits needed" name="edits" maxLength={2000}/>
+        </div>
+        <div className={group}>
+          <label>Preference <select required className={field} name="preference"><option value="">Choose</option>{options(["A","B","tie"])}</select></label>
+          <input className={field} placeholder="Why this version?" aria-label="Preference reason" name="reason" required maxLength={240}/>
+          <button className={btn} type="submit">Record preference</button>
+          <button className={btn} type="button" onClick={()=>setPair([])}>Discard comparison</button>
+        </div>
+      </fieldset>
+    </form>}
     {error && <p role="alert">{error}</p>}
-    {data.choices.filter(c=>c.chapter===chapter).map((c,i)=><p key={i}>{c.preference} / {c.reason} / {c.edits} · Versions {c.versions.join(" / ")}</p>)}
+    {!pair.length && data.choices.filter(c=>c.chapter===chapter).map((c,i)=><div className={card} key={i}>
+      <p>{[c.setting,c.phase && c.phase+" merge",c.preference,c.reason,c.edits].filter(Boolean).join(" · ")}</p>
+      <p>{Object.entries(criteria).filter(([k])=>c.criteria?.[k]).map(([k,v])=>v+" "+c.criteria?.[k]).join(" · ")}</p>
+      {c.false_alarms!=null && <p>False alarms {c.false_alarms}</p>}
+      {c.editing_seconds!=null && <p>Editing time {c.editing_seconds} seconds</p>}
+      {c.versions.map((v,j)=><p key={v}>{j?"B":"A"} · {c.origins?.[j]?.join(", ") || "Origin unavailable"} · {v}</p>)}
+    </div>)}
   </details>;
 }
 

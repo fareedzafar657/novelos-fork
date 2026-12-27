@@ -88,6 +88,36 @@ def test_languages_projects_samples_reset_and_compare(client, book):
     assert len(ok(client.post(elsewhere + "/sync"))["profiles"]) == 1
 
 
+def test_shared_sample_retirement_across_languages_and_scopes(client, book):
+    root, path, _ = book
+    samples = {}
+    layers = {}
+    for language, text in [("en", TEXT), ("ja", "\u96ea\u304c\u964d\u308b\u3002" * 90)]:
+        sample = ok(client.post(root + "/voice/samples", json={"text": text, "title": language}))
+        samples[language] = sample["id"]
+        for scope in ("author", "project", "narrator", "character", "scene"):
+            layers[language, scope] = save(client, path, scope=scope, name=scope, language=language,
+                                           examples=[{"sample": sample["id"]}])
+
+    for lang, other in [("en", "ja"), ("ja", "en")]:
+        for scope in ("author", "project", "narrator", "character", "scene"):
+            url = path + "/" + layers[lang, scope]["id"] + "/compare"
+            request = {"revision": 1, "project": root.split("/")[-1], "version": 1,
+                       "other": layers[other, scope]["id"]}
+            comparison = ok(client.post(url, json=request))
+            assert comparison["score"] is None and "languages" in comparison["reason"]
+
+    ok(client.delete(root + "/voice/samples/" + samples["en"]))
+    current = {row["id"]: row for row in ok(client.post(path + "/sync"))["profiles"]}
+    for (language, _scope), layer in layers.items():
+        row = current[layer["id"]]
+        assert row["versions"][0]["weighted"] > 0
+        if language == "en":
+            assert row["revision"] == 2 and row["versions"][-1]["confidence"] == "empty"
+        else:
+            assert row["revision"] == 1 and row["versions"] == layer["versions"]
+
+
 def test_exceptions_and_scoped_instructions(client, book, project):
     root, path, ch = book
     ok(client.patch(root + "/voice/profile", json={"style_guide": "Global guide"}))

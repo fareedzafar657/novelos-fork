@@ -4,7 +4,7 @@ import threading
 import time
 
 from test_release_policy import ok
-from test_writing_modes import SECRET, TEXT, command, wait
+from test_writing_modes import SECRET, TEXT, command, request, wait
 from test_writing_modes import book as book
 
 from server import llm
@@ -17,6 +17,61 @@ PLAN = {"title": "Training", "units": [LESSON, EXAM], "constraints": "No boats"}
 def post(client, path, ch, action="read", serial=0, **kw):
     return client.post(path + "/plan", json={"action": action, "serial": serial, "chapter_id": ch["id"],
                                               "revision": ch["revision"], **kw})
+
+
+def test_six_mode_round_trip_preserves_author_and_rejected_idea(client, book, monkeypatch):
+    path, ch, calls = book
+    chapter = path.removesuffix("/writing")
+    root = chapter.split("/chapters/")[0]
+    lock = {"start": 0, "end": 8}
+
+    def enter(mode):
+        result = ok(client.post(path + "/enter", json={"mode": mode, "chapter_id": ch["id"]}))
+        assert result["mode"] == mode
+        assert ok(client.get(chapter))["text"].startswith("Keep me.")
+
+    enter("manual")
+    assert not calls
+    enter("copilot")
+    cursor = command(ch, "copilot", scope="cursor", target={"start": 8, "end": 8}, protected=lock)
+    token = request(client, path, cursor)
+    ok(client.post(path + "/discard", json=token))
+    assert client.post(path + "/accept", json=token).status_code == 404
+    enter("collaborative")
+    suggestion = request(client, path, command(ch, "collaborative", protected=lock, rewrite=True))
+    assert wait(client, path, suggestion)["writable"]
+    ch = ok(client.patch(chapter, json={"text": TEXT + " Later."}))
+    assert client.post(path + "/accept", json=suggestion).status_code == 409
+    ok(client.post(path + "/discard", json=suggestion))
+    enter("director")
+    saved = ok(post(client, path, ch, "save", plan=PLAN))
+    approved = ok(post(client, path, ch, "approve", saved["serial"]))
+    assert post(client, path, ch, "approve", saved["serial"]).status_code == 409
+    assert ok(post(client, path, ch))["serial"] == approved["serial"]
+
+    enter("revision")
+    with monkeypatch.context() as mock:
+        mock.setattr(llm, "complete_streaming", lambda *args, **kw: ("Revised.", None, "offline"))
+        edit = request(client, path, command(ch, protected=lock))
+        assert wait(client, path, edit)["writable"]
+        ch = ok(client.post(path + "/accept", json=edit))
+    assert ch["text"] == "Keep me. Revised. Later."
+    versions = ok(client.get(chapter + "/versions"))
+    assert {TEXT + " Later.", ch["text"]} <= {v["text"] for v in versions}
+    origins = ok(client.get(path + "/origins"))["spans"]
+    assert origins[0]["origin"] == "human" and origins[0]["end"] >= lock["end"]
+    assert any(s["origin"].startswith("ai-") for s in origins)
+
+    enter("brainstorming")
+    idea = request(client, path, command(ch, "brainstorming", instruction=SECRET, protected=lock))
+    assert wait(client, path, idea)["text"] == SECRET
+    ok(client.post(path + "/discard", json=idea))
+    enter("manual")
+    assert not ok(client.post(root + "/retrieval/search", json={"query": SECRET, "mode": "lexical"}))["hits"]
+    assert not ok(client.post(root + "/evidence/context", json={"query": SECRET}))["cards"]
+    assert ok(client.get(chapter + "/versions")) == versions
+    assert ok(client.get(path + "/origins"))["spans"] == origins
+    assert ok(client.get(chapter))["text"] == ch["text"]
 
 
 def test_order_checkpoint_and_retry(client, book):

@@ -211,7 +211,34 @@ class Snapshot:
                     and (not f["chapter"] or any(c.number == f["chapter"] for c in selected))
                 ):
                     flag(f["chapter"], f["message"])
-        if key == "dialogue" and cmd.trigger not in ("scene", "preview"):
+        if key == "dialogue" and cmd.trigger in ("scene", "preview"):
+            # Saved annotations use chapter offsets. Only carry an exemption
+            # into a temporary view when the whole paragraph survives intact.
+            original = next(ch for ch in self.chapters if ch.id == cmd.chapter)
+            local = selected[0]
+            offset = 0
+            if cmd.trigger == "scene":
+                offset = span_origins.units(original.text)["scene"][cmd.scene - 1]["start"]
+            paragraphs = span_origins.units(original.text)["paragraph"]
+            local_rows = span_origins.units(local.text)["paragraph"]
+            positions = {(r["start"], r["end"]): n for n, r in enumerate(local_rows, 1)}
+            for turn in turns:
+                if turn["chapter"] != original.id or not (turn["intent"] or turn["setting"] == "thought"):
+                    continue
+                if turn["revision"] != original.revision or turn["paragraph"] > len(paragraphs):
+                    raise ValueError("Stale line attribution")
+                row = paragraphs[turn["paragraph"] - 1]
+                start, end = row["start"], row["end"]
+                if cmd.trigger == "preview":
+                    if start >= cmd.end:
+                        start += len(cmd.proposal) - (cmd.end - cmd.start)
+                        end += len(cmd.proposal) - (cmd.end - cmd.start)
+                    elif end > cmd.start:
+                        continue
+                number = positions.get((start - offset, end - offset))
+                if number:
+                    omitted[local.number].add(number)
+        elif key == "dialogue":
             records, errors = self.dialogue(turns, level)
             records = [r for r in records if any(ch.id == r["chapter"] for ch in selected)]
             for r in records:

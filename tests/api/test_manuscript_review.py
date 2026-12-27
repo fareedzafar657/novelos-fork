@@ -7,6 +7,7 @@ from scripts.eval.suites.writing_quality import run
 from server.db import engine
 from server.models import Chapter, ChapterVersion, CodexEntry, PlotThread
 from server.services import review_schedule as review
+from server.services.span_origins import single
 
 
 def ok(r):
@@ -129,6 +130,55 @@ def test_voices_and_blind_preference(client, book):
     ok(client.post(url, json=args))
     data = ok(client.get(path))
     assert data["report"] == report and data["choices"][0]["edits"] == "Trim ending"
+
+
+def test_anonymous_scores_reveal_only_recorded_origins_after_vote(client, book):
+    path, ch, _ = book
+    url = path + "/blind/" + ch["id"]
+    origins = {"First.": "human", "Second.": "ai-assisted"}
+    with Session(engine()) as session:
+        for text, origin in origins.items():
+            session.add(ChapterVersion(chapter_id=ch["id"], text=text, origins=single(text, origin, "private-id"),
+                                       model="private-model", produced_by="agent:private-id"))
+        session.commit()
+    pair = ok(client.get(url))
+    assert len(pair) == 2 and all(set(v) == {"id", "text"} for v in pair)
+    vote = {
+        "versions": [v["id"] for v in pair], "preference": "tie", "reason": "Both are clear.",
+        "criteria": {"voice": "A", "pacing": "B", "payoff": "tie"}, "edits": "Shorten opening.",
+        "setting": "public", "phase": "before", "false_alarms": 0, "editing_seconds": 12,
+    }
+    for bad in ({"editing_seconds": -1}, {"false_alarms": -1}, {"criteria": {"unknown": "A"}},
+                {"criteria": {"voice": "unknown"}}, {"origins": [["human"], ["human"]]}):
+        assert client.post(url, json=vote | bad).status_code == 422
+    assert client.post(url, json=vote | {"versions": [pair[0]["id"]] * 2}).status_code == 409
+    assert not ok(client.get(path))["choices"]
+    saved = ok(client.post(url, json=vote))
+    assert saved["origins"] == [[origins[v["text"]]] for v in pair]
+    assert all(saved[k] == v for k, v in vote.items())
+    assert "private-" not in str(saved)
+    assert ok(client.get(path))["choices"] == [saved]
+    with Session(engine()) as session:
+        assert session.get(Chapter, ch["id"]).text == ch["text"]
+
+
+def test_dialogue_intent_tracks_unchanged_paragraphs_only(client, book):
+    path, _, pid = book
+    text = 'A pause.\n\n***\n\n"As you know, the tide is turning."'
+    ch = ok(client.post(f"/api/projects/{pid}/chapters", json={"text": text}))
+    target = {"chapter": ch["id"], "revision": ch["revision"]}
+    turn = {**target, "paragraph": 3, "speaker": "Rin", "listener": "Jun", "setting": "private",
+            "era": "Autumn", "intent": "Deliberate reminder"}
+    save(client, path, ["dialogue"], ["chapter", "scene", "preview"], [turn])
+    for trigger, extra in [("chapter", {}), ("scene", {"scene": 2}),
+                           ("preview", {"start": 0, "end": 1, "proposal": "One"})]:
+        result = check(client, path, trigger, **target, **extra)
+        dialogue = result["checks"]["dialogue"]
+        assert not result["complete"] and not dialogue["failed"] and not dialogue["findings"]
+    changed = check(client, path, "preview", **target, start=text.index("tide"),
+                    end=text.index("tide") + 4, proposal="wind")
+    assert "exposition" in str(changed)
+    assert ok(client.get(f"/api/projects/{pid}/chapters/2"))["text"] == text
 
 
 def test_stale_work_discarded_and_empty_range(client, book, monkeypatch):

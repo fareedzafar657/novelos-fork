@@ -8,6 +8,7 @@ test("scope a style check and preserve an intentional variation", async ({ page,
     data: { text: "I waited by the old gate. ".repeat(50) },
   })).json();
   await page.goto(`/p/${id}/voice`);
+  await expect(page.getByText("No writing samples yet", { exact: true })).toBeVisible();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Scoped style profiles").click();
   await page.getByRole("textbox", { name: "Profile name" }).fill("Quiet scenes");

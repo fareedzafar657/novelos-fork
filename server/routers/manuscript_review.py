@@ -12,7 +12,7 @@ from ..db import get_session
 from ..models import Chapter, ChapterVersion, ManuscriptReview
 from ..models.manuscript_review import Choice, Config, Request
 from ..services import review_schedule as review
-from ..services.span_origins import units
+from ..services.span_origins import spans, units
 from .projects import get_project
 from .universes import private
 
@@ -191,6 +191,12 @@ def choose(pid: str, chapter: str, body: Choice, s: Session = Depends(get_sessio
     rows = alternatives(s, pid, chapter)
     if len({rows[key].text for key in body.versions if key in rows}) != 2:
         raise HTTPException(409, "Alternatives changed.")
-    entry = {**body.model_dump(), "chapter": chapter, "at": time.time()}
+    # Reveal recorded span classifications only after submission. A version's
+    # producer may have changed just one word of a mixed manuscript.
+    origins = [
+        sorted({span["origin"] for span in spans(rows[key].text, rows[key].origins)})
+        for key in body.versions
+    ]
+    entry = {**body.model_dump(), "chapter": chapter, "at": time.time(), "origins": origins}
     write(s, pid, serial, {**state, "choices": [*state.get("choices", []), entry]})
     return entry

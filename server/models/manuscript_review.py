@@ -55,8 +55,17 @@ class Request(Strict):
     proposal: str = Field(default="", max_length=200000)
 
 
+Preference = Literal["A", "B", "tie"]
+Criterion = Literal["voice", "motivation", "emotion", "dialogue", "pacing", "setup", "payoff"]
+
+
 class Choice(Strict):
     versions: list[Key] = Field(min_length=2, max_length=2)
-    preference: Literal["A", "B", "tie"]
+    preference: Preference
     reason: Label
     edits: str = Field(max_length=2000)
+    criteria: dict[Criterion, Preference] = Field(default_factory=dict)
+    setting: Literal["public", "private"] | None = None
+    phase: Literal["before", "after"] | None = None
+    false_alarms: int | None = Field(default=None, ge=0)
+    editing_seconds: int | None = Field(default=None, ge=0)

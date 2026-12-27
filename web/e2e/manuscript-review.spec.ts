@@ -1,11 +1,47 @@
 import { expect, test } from "@playwright/test";
 import { createBook } from "./helpers";
 
+test("save a blind comparison without accepting either version", async ({ page, request }) => {
+  const id = await createBook(request, "Practice comparison");
+  const root = `/api/projects/${id}`;
+  const chapter = root + "/chapters/1";
+  const text = "She folded the map.";
+  expect((await request.post(root + "/chapters", { data: { text: "She rolled the map." } })).ok()).toBeTruthy();
+  expect((await request.post(chapter + "/versions", { data: {} })).ok()).toBeTruthy();
+  expect((await request.patch(chapter, { data: { text } })).ok()).toBeTruthy();
+  expect((await request.post(chapter + "/versions", { data: {} })).ok()).toBeTruthy();
+  await page.goto(`/p/${id}/continuity`);
+  await expect(page.getByText("critical", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Manuscript review" }).click();
+  await page.getByText("Blind comparison", { exact: true }).click();
+  const draw = page.getByRole("button", { name: "Draw anonymous versions" });
+  await draw.click();
+  const review = page.locator("details").filter({ has: page.getByText("Blind comparison", { exact: true }) });
+  await review.getByRole("combobox", { name: "Preference", exact: true }).selectOption("tie");
+  await review.getByRole("combobox", { name: "Voice", exact: true }).selectOption("B");
+  await review.getByLabel("Exchange").selectOption("private");
+  await review.getByLabel("Branch merge").selectOption("after");
+  await review.getByLabel("False alarms").fill("0");
+  await review.getByLabel("Editing time in seconds").fill("12");
+  await review.getByLabel("Preference reason").fill("Both convey hesitation");
+  await review.getByRole("button", { name: "Record preference" }).click();
+  await expect(review.getByText(/private · after merge · tie · Both convey hesitation/)).toBeVisible();
+  await expect(review.getByText("Voice B")).toBeVisible();
+  await expect(review.getByText("False alarms 0")).toBeVisible();
+  await expect(review.getByText("Editing time 12 seconds")).toBeVisible();
+  await expect(review.getByText(/^A · /)).toBeVisible();
+  await draw.click();
+  await expect(review.getByText(/^A · /)).toHaveCount(0);
+  await review.getByRole("button", { name: "Discard comparison" }).click();
+  expect((await (await request.get(chapter)).json()).text).toBe(text);
+});
+
 test("separate review rules, dialogue labels and partial coverage", async ({ page, request }) => {
   page.setDefaultTimeout(30_000);
   const id = await createBook(request, "Review controls");
   await request.post(`/api/projects/${id}/chapters`, { data: { text: '"As you know, the tide turns at noon."' } });
   await page.goto(`/p/${id}/continuity`);
+  await expect(page.getByText("critical", { exact: true })).toBeVisible();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Manuscript review").click();
   await page.getByRole("checkbox", { name: /^pacing$/i }).uncheck();

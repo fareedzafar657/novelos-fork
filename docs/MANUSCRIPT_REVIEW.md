@@ -22,6 +22,8 @@ The latest whole-book report combines checks only for matching inputs. The serve
 
 ## Creative control
 
-**Blind comparison** draws two distinct saved chapter versions, hiding author and model. Record A, B or a tie, reasons and any repairs separately from findings. The choice never promotes either version. This is a private author evaluation. The writing_quality evaluation suite exercises synthetic cues and cannot supply a human preference.
+**Blind comparison** draws two distinct saved chapter versions. Record A, B or a tie and explain why. Optionally judge voice, motivation, emotional credibility, dialogue, pacing, setup and payoff separately. Leave an unjudged criterion blank. Label the exchange public or private and indicate whether the comparison took place before or after a merge. These labels describe your review and do not filter the draw. Record repairs, false alarms and seconds spent editing separately from factual findings.
+
+Saving reveals the recorded authorship categories for each version in A/B order. A version can have several categories. Missing or incomplete span history appears as unknown. No author names, model names or source identifiers are needed. Recording a preference never promotes a version, changes prose or trains a profile. Synthetic tests cannot supply a human preference.
 
 Migration ad607abbce30 adds manuscriptreview. Controls, dialogue labels, results and preferences are private workspace data excluded from portable book exports. Downgrade removes these records. Rehearse on the [isolated test service](DOCKER.md).
