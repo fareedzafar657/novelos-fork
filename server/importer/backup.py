@@ -83,6 +83,7 @@ TABLE_CLASSES: dict[str, str] = {
     "dispatchattempt": LOCAL,
     "retentionrecord": LOCAL,
     # Shared libraries and pins belong to workspace recovery, never a portable book.
+    "voicelayer": LOCAL,
     "mergegroup": LOCAL,
     "storybranch": LOCAL,
     "worldtimeline": LOCAL,
@@ -361,7 +362,10 @@ def _remap_row(model: type[SQLModel], r: dict, old_pid: str, idmap: dict[str, st
     elif tname == "voicesample":
         out["chapter_key"] = idmap.get(out.get("chapter_key") or "", "")
     elif tname == "voiceprofile":
-        out["origin_sources"] = {idmap.get(k, k): v for k, v in (out.get("origin_sources") or {}).items()}
+        out["origin_sources"] = {
+            ("sample/" + idmap.get(k[7:], k[7:]) if k.startswith("sample/") else idmap.get(k,k)): v
+            for k,v in (out.get("origin_sources") or {}).items()
+        }
     elif tname == "chapterversion":
         d = out.get("draft_id")
         out["draft_id"] = idmap.get(d) if d else None

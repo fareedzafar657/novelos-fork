@@ -17,7 +17,7 @@ from ..agents import context, runtime
 from ..db import engine
 from ..models import Agent, Chapter, DirectorPlan, Run
 from ..models.perspectives import Lens
-from . import access, character_state, dispatch_policy, review_policy
+from . import access, character_state, dispatch_policy, profile_versions, review_policy
 
 Mode = Literal["manual", "copilot", "collaborative", "director", "revision", "brainstorming"]
 TASKS = {"copilot": "draft", "collaborative": "draft", "director": "draft",
@@ -169,6 +169,11 @@ def prompt(s: Session, chapter: Chapter, agent: Agent, cmd: Command, outline_onl
     start, end = cmd.target.start, cmd.target.end
     if cmd.perspective:
         cues = character_state.speaker_context(s, chapter, cmd.perspective)
+        if agent.use_voice_dna:
+            style = profile_versions.guidance(s, chapter.project_id, speaker=cmd.perspective.speaker,
+                                               listener=cmd.perspective.listener)
+            if style:
+                cues["style"] = style
         return context.dialogue(cues, chapter.text[start:end] if cmd.mode == "collaborative" else "")
     text = chapter.text
     intent = PROMPTS[cmd.mode]

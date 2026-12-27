@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlmodel import Session, col, select
 
 from ..models import Agent, Chapter, CodexEntry, Memory, PlotThread, Project
-from ..services import access, story_evidence
+from ..services import access, profile_versions, story_evidence
 from ..services.voice import get_style_guide
 from . import memory as mem
 
@@ -149,6 +149,9 @@ def build(session: Session, project_id: str, agent: Agent, task: str, chapter: i
         sys_parts.append(f"## Your brief from the author\n{agent.brief}")
     if agent.use_voice_dna and task in VOICE_TASKS:
         guide = get_style_guide(session, project_id)
+        scoped = profile_versions.guidance(session, project_id, narrator=ch.pov if ch else "")
+        if scoped:
+            guide += "\nApproved style preferences (more specific last)\n" + scoped
         if guide:
             sys_parts.append(f"## Voice DNA: the author's style guide\n{guide}")
     rulings = author_rulings(session, project_id, agent.id, chapter)

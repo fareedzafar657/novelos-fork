@@ -30,6 +30,7 @@ def training_set(session: Session, project_id: str) -> tuple[str, int, dict]:
     passages = []
     for sample in samples:
         if not sample.source.startswith("chapter:"):
+            sources["sample/" + sample.id] = span_origins.digest(sample.text)
             passages.append(sample.text)
             continue
         # Never resolve an old chapter number to a different chapter after a reorder.
@@ -39,6 +40,7 @@ def training_set(session: Session, project_id: str) -> tuple[str, int, dict]:
             if text.strip():
                 passages.append(text)
                 sources[ch.id] = fingerprint
+                sources["sample/" + sample.id] = span_origins.digest(sample.text)
     return "\n\n".join(passages), len(passages), sources
 
 

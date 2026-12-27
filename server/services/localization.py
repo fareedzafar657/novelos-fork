@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlmodel import Session, select
 
 from ..models import LanguageProfile, UniverseMembership, UniverseRelease
+from ..models.localization import Language as Language
 
-Language = Annotated[str, Field(pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8}){0,3}$")]
 Label = Annotated[str, Field(min_length=1, max_length=160)]
 
 

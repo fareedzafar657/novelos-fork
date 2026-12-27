@@ -1,10 +1,14 @@
 """Private language settings and immutable, non-published translation alternatives."""
 
 from datetime import datetime
+from typing import Annotated
 
+from pydantic import Field as Input
 from sqlmodel import Field, SQLModel
 
 from .base import created_field, id_field, json_field
+
+Language = Annotated[str, Input(pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8}){0,3}$")]
 
 
 class LanguageProfile(SQLModel, table=True):

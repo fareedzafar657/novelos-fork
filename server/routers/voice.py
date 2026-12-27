@@ -13,7 +13,7 @@ from .. import events, jobs
 from ..db import get_session
 from ..models import Chapter, Project, VoiceProfile, VoiceSample
 from ..models.base import now
-from ..services import access, span_origins
+from ..services import access, profile_versions, span_origins
 from ..voice import learn as learn_mod
 from ..voice.analyze import burrows_delta, compute_traits, match
 from ..voice.ingest import MAX_UPLOAD_BYTES, clean, read_upload
@@ -122,6 +122,8 @@ def delete_sample(project_id: str, sample_id: str, session: Session = Depends(ge
     if not s or s.project_id != project_id:
         raise HTTPException(404, "Sample not found")
     session.delete(s)
+    session.flush()
+    profile_versions.refresh(session, project_id, "Sample removed")
     session.commit()
     events.publish(project_id, "voice.updated", {"deleted": sample_id})
 

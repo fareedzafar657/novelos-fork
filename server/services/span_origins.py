@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from ..models import Chapter, ChapterVersion, VoiceProfile
+from ..models import Chapter, ChapterVersion, VoiceProfile, VoiceSample
 from ..models.authorship import Classification, Edit
 from . import book, revisions
 
@@ -180,6 +180,10 @@ def classify(s: Session, pid: str, chapter: Chapter, body: Classification) -> li
         book.snapshot(s, ch, note="Before authorship classification")
         meta = label(body.origin, "classified", body.weight, body.eligible)
         ch.origins = {"spans": splice(spans(ch.text, ch.origins), a, b, b-a, meta)}
+    from .profile_versions import refresh
+
+    s.flush()
+    refresh(s, pid, "Authorship changed")
     s.commit()
     return targets
 
@@ -200,6 +204,11 @@ def eligible(ch: Chapter) -> tuple[str, str]:
 
 def stale(s: Session, profile: VoiceProfile) -> bool:
     for key, fingerprint in profile.origin_sources.items():
+        if key.startswith("sample/"):
+            sample = s.get(VoiceSample, key[7:])
+            if not sample or sample.project_id != profile.project_id or digest(sample.text) != fingerprint:
+                return True
+            continue
         ch = s.get(Chapter, key)
         if not ch or ch.project_id != profile.project_id or eligible(ch)[1] != fingerprint:
             return True
