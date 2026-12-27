@@ -48,6 +48,8 @@ def render_markdown(run: dict) -> str:
             continue
         for k, v in res.get("summary", {}).items():
             out.append(f"- {k}: {_fmt(v)}")
+        for source, counts in res.get("counts", {}).items():
+            out.append(f"- {source} tests " + ", ".join(f"{n} {key}" for key, n in counts.items()))
         calls = res.get("calls", {})
         out.append(f"- model calls: {calls.get('count', 0)} "
                    f"({calls.get('input_tokens', 0)} in / {calls.get('output_tokens', 0)} out tokens"

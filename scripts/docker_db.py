@@ -27,6 +27,7 @@ SUITE = [
     "tests/continuity/test_world_events.py",
     "tests/api/test_reference_boundaries.py",
     "tests/api/test_workspace_upgrade.py",
+    "tests/api/test_workspace_release.py",
     "tests/api/test_migration_roundtrip.py",
     "tests/api/test_migrations.py",
     "tests/api/test_recovery.py",

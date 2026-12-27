@@ -7,7 +7,7 @@ import pytest
 from scripts.eval import cli
 from scripts.eval.suites import suite_names
 
-ALL = ["continuity", "temporal_memory", "beat_adherence", "judge", "cost", "retrieval", "writing_quality"]
+ALL = ["continuity", "temporal_memory", "beat_adherence", "judge", "cost", "retrieval", "writing_quality", "workspace"]
 
 
 def test_every_suite_is_registered():
