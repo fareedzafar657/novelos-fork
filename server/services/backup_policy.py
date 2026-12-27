@@ -191,10 +191,12 @@ def run(name: str | None = None) -> dict:
             if not NAME.fullmatch(name) or name not in health["archives"]:
                 raise BackupError("Archive unavailable. Refresh the list.")
             return _verify(root / name, cipher)
-        payload = _pack(cipher)
+        # A crash while copying rows or media must leave a visible retry request.
         _queue().touch(exist_ok=True)
-        if not (root / ".novelos-target").is_file():
-            return {"status": "queued", "message": "Reconnect the backup destination."}
+        payload = _pack(cipher)
+        health = status()
+        if not health["ready"] or _destination() != root:
+            return {"status": "queued", "message": "Recheck the backup destination and free space."}
         stem = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex
         final = root / (stem + ".nosbackup")
         pending = None

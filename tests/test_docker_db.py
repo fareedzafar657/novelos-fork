@@ -57,3 +57,39 @@ def test_failed_restore_never_drops_existing_database(tmp_path, monkeypatch, fai
     assert scratch.startswith("novel_verify_")
     assert [call[-1] for call in calls if call[0] == "dropdb"] == ([scratch] if fail_at == "pg_restore" else [])
     assert not list((tmp_path / "backups").glob("*.dump"))
+
+
+def test_interrupted_dump_preserves_previous_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "LOCAL", tmp_path)
+    monkeypatch.setattr(db, "fingerprint", lambda name: "head")
+    directory = tmp_path / "backups"
+    directory.mkdir()
+    good = directory / "previous.dump"
+    good.write_bytes(b"complete")
+
+    def interrupt(command, *args, stdout):
+        assert command == "pg_dump"
+        stdout.write(b"incomplete")
+        raise InterruptedError
+
+    monkeypatch.setattr(db, "dev", interrupt)
+    with pytest.raises(InterruptedError):
+        db.backup()
+    assert list(directory.glob("*.dump")) == [good]
+    assert good.read_bytes() == b"complete"
+
+
+def test_drill_cannot_target_development(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "LOCAL", tmp_path)
+    (tmp_path / "test_app").write_text("synthetic")
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", "drill"])
+    monkeypatch.setattr(db, "compose", lambda *args, **kw: SimpleNamespace(stdout="127.0.0.1:55433"))
+    calls = []
+    monkeypatch.setattr(db, "run", lambda *a, **kw: calls.append(kw["env"]))
+    with pytest.raises(SystemExit, match="Unexpected database endpoint"):
+        db.main()
+    assert not calls
+    monkeypatch.setattr(db, "compose", lambda *args, **kw: SimpleNamespace(stdout="127.0.0.1:55434"))
+    db.main()
+    assert calls[0]["NOVEL_OS_DATABASE_URL"].endswith(":55434/novel_os_test")
+    assert calls[0]["NOVEL_OS_DOCKER_DRILL"] == "1"

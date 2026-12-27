@@ -33,6 +33,18 @@ def changed_words(old: str, new: str) -> int:
         return abs(len(a) - len(b))
     if len(a) + len(b) > 40_000:  # very long chapters: the size delta is enough
         return abs(len(a) - len(b))
+    # Avoid quadratic matching on a repetitive chapter when only its ending
+    # changed. A prefix longer than either tail must be the longest match if
+    # no word in either tail occurs in the prefix. Keep ambiguous alignments
+    # on the original matcher so the automatic snapshot threshold is stable.
+    shorter = min(len(a), len(b))
+    prefix = next((i for i in range(shorter) if a[i] != b[i]), shorter)
+    if prefix == shorter:
+        return abs(len(a) - len(b))
+    if prefix * 2 > max(len(a), len(b)):
+        left, right = a[prefix:], b[prefix:]
+        if set(a[:prefix]).isdisjoint(left + right):
+            a, b = left, right
     changed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag != "equal":

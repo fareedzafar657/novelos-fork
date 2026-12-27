@@ -27,7 +27,9 @@ type Mode = keyof typeof modes;
 
 export function WorkspaceSetup() {
   const [open, setOpen] = useState(false);
+  // The browser can open native details before React attaches the toggle handler.
   return <details className="my-4 rounded-xl border border-rule bg-sheet p-4 text-sm text-body"
+    suppressHydrationWarning ref={node => { if (node?.open) setOpen(true); }}
     onToggle={e => setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold text-ink">Workspace setup and backup checks</summary>
     {open && <Walkthrough />}

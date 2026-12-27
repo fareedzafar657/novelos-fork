@@ -88,6 +88,25 @@ def test_missed_backup_queues_and_retries(client, project, destination, monkeypa
     assert len(list(destination.glob("*.nosbackup"))) == 1
 
 
+def test_interrupted_snapshot_leaves_visible_retry_and_last_verified_copy(client, project, destination, monkeypatch):
+    previous = destination / client.post(URL + "/backup").json()["archive"]
+    original = previous.read_bytes()
+
+    def interrupted(cipher):
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, "_pack", interrupted)
+        assert client.post(URL + "/backup").status_code == 409
+    assert client.get(URL).json()["backup"]["queued"]
+    assert list(destination.glob("*.nosbackup")) == [previous]
+    assert previous.read_bytes() == original
+    assert client.post(URL + "/preview", json={"name": previous.name}).json()["status"] == "verified"
+    assert client.get(URL).json()["backup"]["queued"]
+    assert client.post(URL + "/backup").json()["status"] == "verified"
+    assert not client.get(URL).json()["backup"]["queued"]
+
+
 def test_backup_rejects_incomplete_media_and_preserves_last_copy(client, project, destination):
     from server.models import Media
     from server.publish.media import file_path

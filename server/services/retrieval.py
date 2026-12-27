@@ -110,7 +110,8 @@ def documents(s: Session, pid: str, q: Query) -> list[Document]:
                     and d["state"] in ("approved", "partial") and d["decision"] == "approved"
                     and (q.chapter is None or d["time"] <= q.chapter)]
         bound = {r.memory_id: states[r.id] for r in records if r.memory_id}
-        for m in s.exec(select(Memory).where(Memory.project_id == pid)):
+        memories = select(Memory).where(Memory.project_id == pid).execution_options(yield_per=1000)
+        for m in s.exec(memories):
             if m.agent_id and (not q.agent or m.agent_id != q.agent):
                 continue
             if ((q.chapter is not None and m.valid_from_chapter > q.chapter)
@@ -164,15 +165,29 @@ def tokens(value: str) -> set[str]:
 
 def lexical(docs: list[Document], query: str) -> dict[str, float]:
     wanted = tokens(query)
-    bags = {d.key: tokens(" ".join((d.body, *d.aliases))) for d in docs}
-    related = {d.key: related_terms(wanted, bags[d.key]) if d.kind == "memory" else set() for d in docs}
-    matches = {k: (bag & wanted) | related[k] for k, bag in bags.items()}
-    freq = Counter(t for terms in matches.values() for t in terms)
+    # Retain only matching terms, not a second copy of the tokenized corpus.
+    matches = {}
+    freq = Counter()
+    for doc in docs:
+        bag = tokens(" ".join((doc.body, *doc.aliases)))
+        related = related_terms(wanted, bag) if doc.kind == "memory" else set()
+        terms = (bag & wanted) | related
+        if terms:
+            matches[doc.key] = (sorted(terms), related, len(bag))
+            freq.update(terms)
     return {
-        k: sum(math.log1p(len(docs) / freq[t]) * (RELATED_WEIGHT if t in related[k] else 1.0)
-               for t in sorted(terms)) / (1 + len(bags[k]) / 60)
-        for k, terms in matches.items() if terms
+        k: sum(math.log1p(len(docs) / freq[t]) * (RELATED_WEIGHT if t in related else 1.0)
+               for t in terms) / (1 + size / 60)
+        for k, (terms, related, size) in matches.items()
     }
+
+
+def fingerprint_batches(s: Session, fingerprints: set[str]):
+    """Bound expanded IN parameters, including during large rebuilds."""
+    size = 16000 if s.get_bind().dialect.name == "postgresql" else 900
+    keys = list(fingerprints)
+    for start in range(0, len(keys), size):
+        yield keys[start:start + size]
 
 
 def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vector: list) -> dict[str, float]:
@@ -192,8 +207,9 @@ def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vecto
         result = s.execute(sql, {"pid": generation.project_id, "gid": generation.id,
                                  "allowed": sorted(fingerprints), "query": json.dumps(vector)})
         return {key: float(score) for key, score in result}
-    rows = s.exec(select(IndexVector).where(IndexVector.project_id == generation.project_id,
-                  IndexVector.generation_id == generation.id, col(IndexVector.fingerprint).in_(fingerprints)))
+    rows = (row for batch in fingerprint_batches(s, fingerprints)
+            for row in s.exec(select(IndexVector).where(IndexVector.project_id == generation.project_id,
+                              IndexVector.generation_id == generation.id, col(IndexVector.fingerprint).in_(batch))))
     return {r.fingerprint: sum(x * y for x, y in zip(normalized(r.values, len(vector)), vector, strict=True))
             for r in rows}
 
@@ -307,9 +323,11 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str) -> t
         try:
             profile = Profile(**generation.profile)
             allowed = {d.fingerprint for d in eligible}
-            indexed = set(s.exec(select(IndexVector.fingerprint).where(
-                IndexVector.project_id == pid, IndexVector.generation_id == generation.id,
-                col(IndexVector.fingerprint).in_(allowed))))
+            indexed = set()
+            for batch in fingerprint_batches(s, allowed):
+                indexed.update(s.exec(select(IndexVector.fingerprint).where(
+                    IndexVector.project_id == pid, IndexVector.generation_id == generation.id,
+                    col(IndexVector.fingerprint).in_(batch))))
             if not indexed:
                 coverage[kind] = "awaiting refresh"
                 continue

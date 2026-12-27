@@ -36,7 +36,9 @@ function draftNotice(item: Review) {
 
 export function RecoveryPanel({ projects }: { projects: Project[] }) {
   const [open, setOpen] = useState(false);
+  // Honor a click on the server-rendered summary before the toggle handler attached.
   return <details className="my-5 rounded-xl border border-rule bg-sheet p-4 text-sm text-body"
+    suppressHydrationWarning ref={node => { if (node?.open) setOpen(true); }}
     onToggle={e => setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold text-ink">Recycle bin and retention</summary>
     {open && <Bin projects={projects} />}

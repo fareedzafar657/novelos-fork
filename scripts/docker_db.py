@@ -129,7 +129,7 @@ def backup():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["up", "status", "stop", "migrate", "test", "backup"])
+    parser.add_argument("command", choices=["up", "status", "stop", "migrate", "test", "backup", "drill"])
     command = parser.parse_args().command
     if command == "up":
         credentials()
@@ -139,12 +139,20 @@ def main():
     elif command == "backup":
         backup()
     else:
-        service = "test" if command == "test" else "dev"
+        service = "dev" if command == "migrate" else "test"
         address = compose("port", service, "5432", stdout=subprocess.PIPE, text=True)
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command == "test":
+        if command == "drill":
+            env["NOVEL_OS_DOCKER_DRILL"] = "1"
+            run(
+                sys.executable, "-m", "pytest", "-q", "-o", "addopts=", "-o", "junit_family=legacy",
+                "--tb=short", "--junitxml=" + str(LOCAL / "drill.xml"),
+                "tests/api/test_docker_recovery.py", "tests/api/test_retrieval_scale.py",
+                env=env,
+            )
+        elif command == "test":
             run(
                 sys.executable,
                 "-m",

@@ -48,6 +48,31 @@ python -m scripts.docker_db stop
 The temporary migration rehearsal in `compose.pgvector.yaml` remains independent on port
 55432. The full app stack below uses a separate Compose file and configuration.
 
+### Synthetic recovery and search drill
+
+With the local **test** service running, run `python -m scripts.docker_db drill`.
+It requires the test client dependencies, including Pillow, and Docker Compose access.
+It checks the test endpoint on port 55434, uses disposable schemas, and writes the
+latest JUnit results to `.novelos-db/drill.xml`. The drill does not run the development
+backup command. Allow time and free storage for 100,000 short synthetic passages.
+
+The recovery exercise dumps one synthetic schema, copies its media, removes the
+original synthetic history and image, and creates a fresh database in the test
+container. A truncated restore must roll back. The intact archive must restore
+all table contents and the matching media before the app reopens. It then checks
+versions, a private review, pinned memory, evidence lookup, provider denial and
+source withdrawal. The temporary database is dropped on exit. This tests logical
+recovery within one cluster. It cannot establish survival of host or volume loss.
+Keep restored systems offline until grants, later withdrawals, credentials and
+queued work have been reconciled against current policy.
+
+Search probes use a deterministic three-dimensional query vector and prebuilt
+fixture rows at 32, 1,000, 10,000 and 100,000 passages. They require the expected
+hit and full hybrid coverage. The first and repeat timings include TestClient
+and database work. One warm sample is a smoke check only. Provider latency,
+index construction, competing work and browser interaction require separate
+measurements before making performance claims.
+
 ## Compose (two services)
 
 ```bash

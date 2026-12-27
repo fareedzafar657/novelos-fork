@@ -200,6 +200,32 @@ def test_embedding_denied_without_disabling_later_authorized_calls(client, proje
     assert len(calls) == 1
 
 
+def test_revoke_between_lookup_and_dispatch(client, project, monkeypatch, caplog):
+    pid = project["id"]
+    configure(client, pid, [GRANT], [LIMIT])
+    marker = "private-lantern-473"
+    root = "/api/projects/" + pid
+    client.post(root + "/memory", json={"content": marker}).raise_for_status()
+    query = {"query": "lantern", "mode": "lexical"}
+    path = "/retrieval/search"
+    answer = client.post(root + path, json=query).json()
+    assert answer["hits"][0]["text"] == marker
+    other = client.post("/api/projects", json={"title": "Separate"}).json()["id"]
+    for url, body in [(root, {**query, "branch": "parallel"}), ("/api/projects/" + other, query)]:
+        result = client.post(url + path, json=body)
+        result.raise_for_status()
+        assert marker not in result.text
+    configure(client, pid, [], revision=1)
+    sent = []
+    adapter = SimpleNamespace(provider_name="openai", model="m", complete=lambda **kw: sent.append(kw))
+    agent = Agent(project_id=pid, name="test", role="scribe")
+    with pytest.raises(dp.Denied):
+        llm.request_text(adapter, None, "outline", answer["hits"][0]["text"], agent=agent)
+    ledger = client.get(URL + pid)
+    assert ledger.json()["history"][0]["status"] == "denied"
+    assert not sent and marker not in ledger.text and marker not in caplog.text
+
+
 def test_revoke_during_retry_backoff(client, project, monkeypatch):
     pid = project["id"]
     configure(client, pid, [GRANT], [LIMIT])

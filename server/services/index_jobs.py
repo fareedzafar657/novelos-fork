@@ -159,9 +159,11 @@ def work(pid: str, key: str, token: str):
                 existing = vectors(s, g)
                 old = ret.active(s, pid, g.kind)
                 reuse = vectors(s, old) if old and old.profile == g.profile else {}
-                if existing.keys() - expected:
-                    s.execute(delete(IndexVector).where(col(IndexVector.generation_id) == key,
-                              col(IndexVector.fingerprint).in_(existing.keys() - expected)))
+                obsolete = existing.keys() - expected
+                if obsolete:
+                    for batch in ret.fingerprint_batches(s, obsolete):
+                        s.execute(delete(IndexVector).where(col(IndexVector.generation_id) == key,
+                                  col(IndexVector.fingerprint).in_(batch)))
                     s.commit()
             for fingerprint in sorted(expected - existing.keys()):
                 jobs.check(run_id)
