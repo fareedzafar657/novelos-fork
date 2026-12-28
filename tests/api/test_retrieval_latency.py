@@ -1,6 +1,8 @@
 """Opt-in Docker latency matrix. Only the encoder and background workloads are synthetic."""
 import json
+import math
 import os
+import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -34,10 +36,36 @@ REBUILD = text("""
            json_build_array(1, i, :batch) FROM generate_series(1, 256) i
     ON CONFLICT (id) DO UPDATE SET "values" = excluded."values"
 """)
+WIDE_REBUILD = text("""
+    INSERT INTO indexvector (id, project_id, generation_id, fingerprint, "values")
+    SELECT 'load-' || i, :pid, :gid, encode(sha256(convert_to(i::text,'UTF8')), 'hex'), body
+    FROM generate_series(1, 256) i
+    JOIN pg_temp.write_samples ON n = 1 + mod(i + :batch, 256)
+    ON CONFLICT (id) DO UPDATE SET "values" = excluded."values"
+""")
+
+
+def dense_fixture(size, dimension):
+    rng = random.Random(42)
+
+    def unit(width, scale=1.0):
+        values = [rng.uniform(-1, 1) for _ in range(width)]
+        factor = scale / math.sqrt(sum(value * value for value in values))
+        return [round(value * factor, 7) for value in values]
+
+    target = unit(dimension)
+    noise = unit(dimension)
+    changed = [round((x + 0.1 * y) / math.sqrt(1.01), 7) for x, y in zip(target, noise, strict=True)]
+    side = math.ceil(math.sqrt(size))
+    left = [json.dumps(unit(dimension // 2, math.sqrt(0.5)))[:-1] for _ in range(side)]
+    right = [json.dumps(unit(dimension // 2, math.sqrt(0.5)))[1:] for _ in range(side)]
+    return (left, right, json.dumps(target)), {"Moonstone": target, "lighthouse": changed}, [
+        json.dumps(unit(dimension)) for _ in range(256)
+    ]
 
 
 @contextmanager
-def workload(condition, pid, gid):
+def workload(condition, pid, gid, samples=None):
     batches = []
     if condition == "idle":
         yield batches
@@ -47,9 +75,15 @@ def workload(condition, pid, gid):
 
     def write():
         with engine().connect() as conn:
+            statement = INGEST if condition == "ingest" else REBUILD
+            if condition == "rebuild" and samples:
+                conn.execute(text("""
+                    CREATE TEMP TABLE write_samples AS
+                    SELECT n, v::json AS body FROM unnest(CAST(:samples AS text[])) WITH ORDINALITY f(v, n)
+                """), {"samples": samples})
+                statement = WIDE_REBUILD
             while not stop.is_set():
-                conn.execute(INGEST if condition == "ingest" else REBUILD,
-                             {"pid": pid, "gid": gid, "batch": len(batches)})
+                conn.execute(statement, {"pid": pid, "gid": gid, "batch": len(batches)})
                 conn.commit()
                 batches.append(time.perf_counter())
                 ready.set()
@@ -105,17 +139,35 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
     assert isolated_database and isolated_database.startswith("novelos_test_")
     with db.connect() as conn:
         assert conn.scalar(text("SELECT current_schema()")) == isolated_database
-    seed(project["id"], size)
+    dimension = int(os.getenv("NOVEL_OS_LATENCY_DIMENSION", "3"))
+    assert dimension in (3, 768, 1024)
+    profile = {**PROFILE, "dimension": dimension}
+    parts = samples = None
+    vectors = {"Moonstone": [1.0, 0.0, 0.0], "lighthouse": [0.8, 0.6, 0.0]}
+    if dimension != 3:
+        parts, vectors, samples = dense_fixture(size, dimension)
+    seed(project["id"], size, profile=profile, dense_parts=parts)
     other = client.post("/api/projects", json={"title": "Background simulation"}).json()["id"]
     with Session(db) as session:
-        shadow = IndexGeneration(project_id=other, kind="memory", profile=PROFILE)
+        if parts:
+            assert pg_candidates.has_native(session)
+            count, valid = session.execute(text("""
+                SELECT count(*), count(*) FILTER (WHERE public.vector_dims(embedding) = :d)
+                FROM indexvector WHERE project_id = :pid
+            """), {"pid": project["id"], "d": dimension}).one()
+            assert count == valid == size - (size - 1) // 10
+        storage = session.scalar(text("SELECT pg_total_relation_size('indexvector')"))
+        shadow = IndexGeneration(project_id=other, kind="memory", profile=profile)
         session.add(shadow)
         session.flush()
         gid = shadow.id
         session.commit()
 
-    vectors = {"Moonstone": [1.0, 0.0, 0.0], "lighthouse": [0.8, 0.6, 0.0]}
-    monkeypatch.setattr(retrieval, "encode", lambda s, pid, profile, query, **kw: vectors[query].copy())
+    def encode(s, pid, profile, query, **kwargs):
+        assert profile.dimension == dimension
+        return vectors[query].copy()
+
+    monkeypatch.setattr(retrieval, "encode", encode)
     url = root(project)
     report = Path(os.environ["NOVEL_OS_LATENCY_REPORT"])
     with report.open("a", encoding="utf8") as out, measure_sql() as phases:
@@ -125,20 +177,23 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                     # Discard pooled connections and their local shortlist. Leave
                     # PostgreSQL and OS page caches intact. No competing test suites.
                     db.dispose()
-                    with workload(condition, other, gid) as batches:
+                    with workload(condition, other, gid, samples) as batches:
                         for i in range(35):
                             query = ("Moonstone", "lighthouse")[((i + 1) // 2) % 2]
                             phases.clear()
                             writes = len(batches)
                             start = time.perf_counter()
                             row = {"size": size, "load": condition, "mode": mode, "session": run, "step": i,
-                                       "query": query, "timestamp": time.time(), "ok": False}
+                                   "dimension": dimension, "native_verified": parts is not None,
+                                   "relation_bytes": storage, "query": query, "timestamp": time.time(), "ok": False}
                             try:
                                 result = search(client, url, query, mode=mode, kind="memory")
                                 assert result["hits"][0]["text"] == "Moonstone lighthouse"
                                 assert not result["fallback"]
                                 if mode == "hybrid":
                                     assert result["coverage"]["memory"] == "ready"
+                                    if parts and size >= 1000 and i % 2:
+                                        assert "nearest" in phases
                                 row["ok"] = True
                             finally:
                                 row.update(ms=round((time.perf_counter() - start) * 1000, 2),

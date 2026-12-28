@@ -17,12 +17,12 @@ from server.services import retrieval
 pytestmark = pytest.mark.skipif(os.getenv("NOVEL_OS_DOCKER_DRILL") != "1", reason="explicit Docker drill only")
 
 
-def seed(pid, size):
+def seed(pid, size, *, profile=PROFILE, dense_parts=None):
     # Build fixture rows server-side so the measurement excludes model loading
     # and per-item HTTP setup. Every tenth passage repeats its predecessor.
     with Session(engine()) as s:
         assert s.get_bind().dialect.name == "postgresql"
-        generation = IndexGeneration(project_id=pid, kind="memory", profile=PROFILE, status="active")
+        generation = IndexGeneration(project_id=pid, kind="memory", profile=profile, status="active")
         s.add(generation)
         s.flush()
         params = {"size": size, "pid": pid, "gid": generation.id}
@@ -34,6 +34,25 @@ def seed(pid, size):
                 ELSE 'Harbor record ' || (i - (i % 10 = 0)::int)::text END,
                 'author', 0.5, false, now(), 0, 0 FROM generate_series(1, :size) i
         """), params)
+        if dense_parts is not None:
+            # Each non-target ID selects a distinct pair of half-vectors.
+            # Only the halves cross the wire. No narrow vectors are staged.
+            left, right, target = dense_parts
+            assert len(left) * len(right) >= size
+            s.execute(text("""
+                WITH corpus AS (
+                    SELECT min(id)::int AS k, content FROM memory WHERE project_id=:pid GROUP BY content
+                )
+                INSERT INTO indexvector (id, project_id, generation_id, fingerprint, "values")
+                SELECT k::text, :pid, :gid,
+                    encode(sha256(convert_to('["memory", "' || content || '"]', 'UTF8')), 'hex'),
+                    CASE WHEN k = :size THEN :target ELSE a.body || ',' || b.body END::json
+                FROM corpus
+                JOIN unnest(CAST(:a AS text[])) WITH ORDINALITY a(body, n) ON a.n = 1 + (k-1) / :width
+                JOIN unnest(CAST(:b AS text[])) WITH ORDINALITY b(body, n) ON b.n = 1 + mod(k-1, :width)
+            """), {**params, "a": left, "b": right, "target": target, "width": len(right)})
+            s.commit()
+            return
         s.execute(text("""
             INSERT INTO indexvector (id, project_id, generation_id, fingerprint, "values")
             SELECT min(id), project_id, :gid,

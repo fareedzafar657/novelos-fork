@@ -123,6 +123,36 @@ both modes and rejects keyword-only results as incomplete.
 
 ### Synthetic vector width check
 
+To run the **full native matrix**, use one command at a time. Each run
+writes a separate ignored JSONL file and requires the stored pgvector
+projection. Substitute each printed filename in the last command.
+
+```sh
+python -m scripts.docker_db latency --dimension 768
+python -m scripts.docker_db latency --dimension 1024
+python -m scripts.retrieval_latency .novelos-db/latency-768-YYYYMMDD-HHMMSS.jsonl
+```
+
+Each width produces 2,520 searches, including 102 warm observations and
+three first requests in each of 24 conditions. Allow tens of minutes and
+several GiB of Docker disk space for generated data, WAL and index updates.
+The runner builds distinct dense distractors from deterministic pairs of
+half-vectors. Each half has norm approximately 1/√2. Identical passages share
+a fingerprint. Queries alternate between a target and a perturbed version,
+with an immediate repeat of each. The index writer rotates 256 dense samples
+of the same width in a second project. All vectors are synthetic. No model
+is contacted or loaded.
+
+The drill checks the stored width and native column before searching.
+At 1,000 or more visible passages it requires the native exact scan on
+changed hybrid queries. Smaller books use the general pgvector path.
+The report rejects mixed widths, missing native verification and loaded
+conditions with no observed warm write overlap. The relation size is
+measured after seeding, before the background writer starts. Compare
+widths separately and keep first requests out of the warm p95.
+
+### Short storage comparison
+
 For an additional storage and CPU stress check, run
 `python -m scripts.docker_db dimensions` separately. Allow several GiB of free
 Docker storage for JSON vectors, write-ahead logs and temporary files. This

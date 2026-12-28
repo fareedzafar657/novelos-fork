@@ -79,11 +79,12 @@ def test_interrupted_dump_preserves_previous_archive(tmp_path, monkeypatch):
     assert good.read_bytes() == b"complete"
 
 
-@pytest.mark.parametrize("command", ["drill", "latency", "dimensions", "lexical"])
+@pytest.mark.parametrize("command", ["drill", "latency", "dimensions", "lexical", "latency --dimension 768"])
 def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
     monkeypatch.setattr(db, "LOCAL", tmp_path)
     (tmp_path / "test_app").write_text("synthetic")
-    monkeypatch.setattr(db.sys, "argv", ["docker_db", command])
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", *command.split()])
+    command = command.split()[0]
     monkeypatch.setattr(db, "compose", lambda *args, **kw: SimpleNamespace(stdout="127.0.0.1:55433"))
     calls = []
     monkeypatch.setattr(db, "run", lambda *a, **kw: calls.append(kw["env"]))
@@ -97,6 +98,7 @@ def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
         report = "latency" if command == "lexical" else command
         assert calls[0][f"NOVEL_OS_{report.upper()}_REPORT"] == str(next(tmp_path.glob(f"{command}-*.jsonl")))
         assert (calls[0].get("NOVEL_OS_LEXICAL_ONLY") == "1") == (command == "lexical")
+        assert calls[0].get("NOVEL_OS_LATENCY_DIMENSION") == ("768" if "--dimension" in db.sys.argv else None)
         assert calls[0]["NOVEL_OS_LLM"] == "fake"
     else:
         assert calls[0]["NOVEL_OS_DOCKER_DRILL"] == "1"

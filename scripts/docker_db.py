@@ -132,7 +132,11 @@ def main():
     parser.add_argument("command", choices=[
         "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical",
     ])
-    command = parser.parse_args().command
+    parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
+    args = parser.parse_args()
+    command = args.command
+    if args.dimension and command != "latency":
+        parser.error("--dimension requires the latency command")
     if command == "up":
         credentials()
         compose("up", "-d", "--wait", "--wait-timeout", "150")
@@ -147,7 +151,11 @@ def main():
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
         if command in ("latency", "dimensions", "lexical"):
-            report = LOCAL / datetime.now(timezone.utc).strftime(f"{command}-%Y%m%d-%H%M%S.jsonl")
+            label = command
+            if args.dimension:
+                env["NOVEL_OS_LATENCY_DIMENSION"] = str(args.dimension)
+                label += f"-{args.dimension}"
+            report = LOCAL / datetime.now(timezone.utc).strftime(f"{label}-%Y%m%d-%H%M%S.jsonl")
             report.touch(exist_ok=False)
             if command == "lexical":
                 env["NOVEL_OS_LEXICAL_ONLY"] = "1"

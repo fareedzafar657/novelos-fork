@@ -43,6 +43,19 @@ def test_keyword_report_requires_explicit_scope_and_complete_matrix():
         summarize(rows[:-1], lexical_only=True)
 
 
+@pytest.mark.parametrize("width", [768, 1024])
+def test_dense_report_keeps_width_native_scans_and_load_evidence(width):
+    rows = [{**r, "dimension": width, "native_verified": True, "relation_bytes": 1024} for r in matrix()]
+    assert {r["dimension"] for r in summarize(rows)} == {width}
+    for change in ({"dimension": 3}, {"dimension": 512}, {"native_verified": False}, {"relation_bytes": 0}):
+        with pytest.raises(ValueError):
+            summarize([{**rows[0], **change}, *rows[1:]])
+    with pytest.raises(ValueError, match="overlapping"):
+        summarize({**r, "writes": 0} for r in rows)
+    with pytest.raises(ValueError, match="scan"):
+        summarize({**r, "sql": {}} for r in rows)
+
+
 def test_incomplete_duplicate_failed_and_invalid_records_are_rejected():
     rows = matrix()
     for bad in [rows[:-1], rows + rows[:1], [*rows[1:], dict(rows[0], ok=False)],
