@@ -273,7 +273,7 @@ def test_unrelated_commit_during_lookup_retains_verified_scores(large, monkeypat
         with Session(engine()) as other:
             other.execute(text("SELECT pg_current_xact_id()"))
             other.commit()
-        assert pg_candidates._view(session, scope.params) != scope.recent.view
+        assert scope.tracked and pg_candidates._project_view(session, scope.params) == scope.recent.view
         checks.append(True)
         return original(scope, session)
 
@@ -370,3 +370,46 @@ def test_partial_index_preserves_full_top_120_and_duplicates(large):
         assert len(set(s.scalars(text("SELECT content FROM memory WHERE id = ANY(:ids)"),
                                  {"ids": list(scores)}))) == 120
     compare(pid, "Moonstone", kind="memory", mode="vector")
+
+
+def test_revision_rollback_move_and_trigger_fallback(client, large):
+    pid, _ = large
+    other = client.post("/api/projects", json={"title": "Second book"}).json()["id"]
+    with Session(engine()) as s:
+        def stamps():
+            return [pg_candidates._project_view(s, {"pid": book}) for book in (pid, other)]
+
+        start = stamps()
+        assert all(start)
+        move = text("UPDATE memory SET project_id=:other WHERE id='1'")
+        s.execute(move, {"other": other})
+        assert stamps() == [None, None]
+        s.rollback()
+        assert stamps() == start
+        s.execute(move, {"other": other})
+        s.commit()
+        moved = stamps()
+        assert all(before != after for before, after in zip(start, moved, strict=True))
+        s.execute(text("UPDATE indexgeneration SET status='building' WHERE project_id=:pid"), {"pid": pid})
+        s.commit()
+        changed = stamps()
+        assert changed[0] != moved[0] and changed[1] == moved[1]
+        s.execute(text("ALTER TABLE memory DISABLE TRIGGER retrieval_update"))
+        s.commit()
+        assert stamps() == [None, None]
+        assert not pg_candidates.scope(s, pid, "", None).tracked
+
+
+def test_scoped_revision_skips_version_sorts_and_checks_access(large, monkeypatch):
+    pid, _ = large
+    monkeypatch.setattr(pg_candidates, "_snapshot", lambda *a: pytest.fail("Unexpected row sort"))
+    with Session(engine()) as s:
+        scope = pg_candidates.scope(s, pid, "", None)
+        assert scope.tracked
+        with Session(engine()) as writer:
+            writer.execute(text("SELECT pg_current_xact_id()"))
+            writer.commit()
+            assert scope.unchanged(s)
+            writer.add(ProjectAccess(project_id=pid))
+            writer.commit()
+            assert not scope.unchanged(s)

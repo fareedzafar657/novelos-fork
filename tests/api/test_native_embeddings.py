@@ -79,3 +79,32 @@ def test_native_upgrade_ranking_and_rollback(client, project, isolated_database,
     assert compare(False) == expected
     command.upgrade(cfg, "head")
     assert compare(True) == expected
+
+
+@pytest.mark.skipif(os.getenv("NOVEL_OS_TEST_PGVECTOR") != "1", reason="requires pgvector")
+def test_storage_policy_preserves_wide_vectors_and_downgrades(client, project, isolated_database):
+    assert isolated_database.startswith("novelos_test_")
+    cfg = db._alembic_config()
+    policy = text("""
+        SELECT attstorage, reloptions FROM pg_attribute JOIN pg_class ON attrelid = pg_class.oid
+        WHERE attrelid = 'indexvector'::regclass AND attname = 'embedding'
+    """)
+    with Session(db.engine()) as s:
+        storage, options = s.execute(policy).one()
+        assert storage == "m" and "toast_tuple_target=4600" in options
+        pid = project["id"]
+        generation = IndexGeneration(project_id=pid, kind="memory", profile={**PROFILE, "dimension": 3072})
+        s.add(generation)
+        s.flush()
+        s.add(IndexVector(project_id=pid, generation_id=generation.id, fingerprint="wide",
+                          values=[i / 3072 for i in range(3072)]))
+        s.commit()
+    command.downgrade(cfg, NATIVE)
+    with Session(db.engine()) as s:
+        storage, options = s.execute(policy).one()
+        assert storage == "e" and not options
+        assert not s.scalar(text("SELECT to_regclass('retrievalrevision')"))
+        assert s.scalar(text("SELECT public.vector_dims(embedding) FROM indexvector")) == 3072
+    command.upgrade(cfg, "head")
+    with Session(db.engine()) as s:
+        assert s.scalar(text("SELECT embedding OPERATOR(public.=) \"values\"::text::public.vector FROM indexvector"))

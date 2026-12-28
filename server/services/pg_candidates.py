@@ -131,6 +131,39 @@ def _view(s: Session, params: dict) -> bytes | None:
     return hashlib.sha256(json.dumps([params, list(row)]).encode()).digest()
 
 
+# Older installations can still run the sorted row-version check. Verify
+# the trigger set against the actual relations resolved by this search path.
+_HAS_REVISIONS = text("""
+    SELECT count(*) = 9
+      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgrelid IN ('memory'::regclass, 'indexvector'::regclass, 'indexgeneration'::regclass)
+       AND c.relnamespace = (SELECT relnamespace FROM pg_class
+                              WHERE oid = to_regclass('retrievalrevision'))
+       AND t.tgname IN ('retrieval_insert', 'retrieval_update', 'retrieval_delete')
+       AND t.tgfoid = to_regprocedure('stamp_retrieval()') AND t.tgenabled IN ('O', 'A')
+""")
+_PROJECT_VIEW = text("""
+    SELECT current_user, current_schemas(true),
+           pg_relation_filenode('retrievalrevision'), pg_relation_filenode('memory'),
+           pg_relation_filenode('indexvector'), pg_relation_filenode('indexgeneration'),
+           (SELECT array_agg(source || ':' || stamp ORDER BY source)
+              FROM retrievalrevision WHERE project_id = :pid)
+     WHERE pg_current_xact_id_if_assigned() IS NULL AND NOT pg_is_in_recovery()
+       AND NOT EXISTS (SELECT FROM projectaccess WHERE project_id = :pid)
+       AND NOT EXISTS (SELECT FROM storyrecord WHERE project_id = :pid AND memory_id IS NOT NULL)
+""")
+_COUNTS = text(f"SELECT count(*), bool_or({_EMBED}) FROM memory m WHERE {_SCOPE}")  # noqa: S608
+
+
+def _project_view(s: Session, params: dict) -> bytes | None:
+    if (s.get_bind().dialect.server_version_info or ()) < (13,) or not s.scalar(_HAS_REVISIONS):
+        return None
+    row = s.execute(_PROJECT_VIEW, params).first()
+    if row is None:
+        return None
+    return hashlib.sha256(json.dumps([params, list(row)]).encode()).digest()
+
+
 @dataclass(frozen=True)
 class _Recent:
     view: bytes
@@ -148,12 +181,18 @@ class Scope:
     eligible: bool
     marker: bytes
     recent: _Recent | None = None
+    tracked: bool = False
 
     def unchanged(self, s: Session) -> bool:
-        view = _view(s, self.params)
-        if ((not self.recent or self.recent.view != view)
-                and _snapshot(s, self.params) != (self.count, self.eligible, self.marker)):
-            return False
+        if self.tracked:
+            view = _project_view(s, self.params)
+            if view != self.marker:
+                return False
+        else:
+            view = _view(s, self.params)
+            if ((not self.recent or self.recent.view != view)
+                    and _snapshot(s, self.params) != (self.count, self.eligible, self.marker)):
+                return False
         if self.recent and view:
             s.connection().info[_SLOT] = replace(self.recent, view=view)
         return True
@@ -261,11 +300,23 @@ def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None
     params = large_scope(s, pid, agent, chapter)
     if not params:
         return None
-    view = _view(s, params)
     recent: _Recent | None = s.connection().info.get(_SLOT)
+    revision = _project_view(s, params)
+    if revision:
+        # The final check brackets the count, encoding and selection. Never
+        # publish a cache entry unless the same committed stamps still hold.
+        if recent and recent.view == revision and recent.expires > time.monotonic():
+            return Scope(params, *recent.summary, recent, tracked=True)
+        count, eligible = s.execute(_COUNTS, params).one()
+        if not count:
+            return None
+        summary = (count, eligible, revision)
+        recent = _Recent(revision, time.monotonic() + 60, summary)
+        return Scope(params, *summary, recent, tracked=True)
+    view = _view(s, params)
     if recent and recent.view == view and recent.expires > time.monotonic():
         return Scope(params, *recent.summary, recent)
-    summary: tuple[int, bool, bytes] = tuple(_snapshot(s, params))
+    summary = tuple(_snapshot(s, params))
     if view and recent and recent.summary == summary and recent.expires > time.monotonic():
         recent = replace(recent, view=view)
     else:

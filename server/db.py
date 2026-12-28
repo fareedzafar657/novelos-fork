@@ -74,11 +74,9 @@ def reset_engine() -> None:
 
 
 def include_schema_object(obj, name, type_, reflected, compare_to):
-    """Keep the database-generated pgvector projection out of portable ORM diffs.
-
-    Only the stored expression is managed by hand. A regular column with
-    this name, or any other unmapped column, must still raise schema drift.
-    """
+    """Exclude only the PostgreSQL-managed search structures from ORM diffs."""
+    if reflected and type_ == "table" and name == "retrievalrevision" and compare_to is None:
+        return list(obj.columns.keys()) != ["project_id", "source", "stamp"]
     return not (
         reflected and type_ == "column" and name == "embedding"
         and obj.table.name == "indexvector" and isinstance(obj.type, _Vector) and obj.computed is not None

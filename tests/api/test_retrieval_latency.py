@@ -109,7 +109,9 @@ def measure_sql():
         compiled = context.compiled
         if compiled is not None and compiled.statement is pg_candidates._NEAREST:
             context.phase = "nearest"
-        elif compiled is not None and compiled.statement is pg_candidates._SNAPSHOT:
+        elif compiled is not None and any(compiled.statement is statement for statement in (
+            pg_candidates._SNAPSHOT, pg_candidates._HAS_REVISIONS, pg_candidates._PROJECT_VIEW, pg_candidates._COUNTS,
+        )):
             context.phase = "snapshot"
         elif "SELECT m.id, m.content, m.kind, m.chapter" in statement:
             context.phase = "candidates"
@@ -156,6 +158,7 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                 FROM indexvector WHERE project_id = :pid
             """), {"pid": project["id"], "d": dimension}).one()
             assert count == valid == size - (size - 1) // 10
+        heap = session.scalar(text("SELECT pg_relation_size('indexvector')"))
         storage = session.scalar(text("SELECT pg_total_relation_size('indexvector')"))
         shadow = IndexGeneration(project_id=other, kind="memory", profile=profile)
         session.add(shadow)
@@ -185,7 +188,8 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                             start = time.perf_counter()
                             row = {"size": size, "load": condition, "mode": mode, "session": run, "step": i,
                                    "dimension": dimension, "native_verified": parts is not None,
-                                   "relation_bytes": storage, "query": query, "timestamp": time.time(), "ok": False}
+                                   "relation_bytes": storage, "heap_bytes": heap,
+                                   "query": query, "timestamp": time.time(), "ok": False}
                             try:
                                 result = search(client, url, query, mode=mode, kind="memory")
                                 assert result["hits"][0]["text"] == "Moonstone lighthouse"
