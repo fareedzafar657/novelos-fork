@@ -130,7 +130,7 @@ def backup():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=[
-        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions",
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical",
     ])
     command = parser.parse_args().command
     if command == "up":
@@ -146,9 +146,12 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command in ("latency", "dimensions"):
+        if command in ("latency", "dimensions", "lexical"):
             report = LOCAL / datetime.now(timezone.utc).strftime(f"{command}-%Y%m%d-%H%M%S.jsonl")
             report.touch(exist_ok=False)
+            if command == "lexical":
+                env["NOVEL_OS_LEXICAL_ONLY"] = "1"
+                command = "latency"
             env[f"NOVEL_OS_{command.upper()}_REPORT"] = str(report)
             print(f"Writing synthetic measurements to {report}", flush=True)
             run(sys.executable, "-m", "pytest", "-x", "-v", "-o", "addopts=", "--tb=short",

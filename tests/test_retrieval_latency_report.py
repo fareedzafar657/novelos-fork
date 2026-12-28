@@ -8,10 +8,10 @@ from scripts.retrieval_latency import p95, summarize
 
 def matrix():
     return [
-        dict(size=size, load=load, mode=mode, session=session, step=step,
-             ms=10000 if not step else 300 if step % 2 else 10, ok=True,
-             sql={"nearest": 250} if mode == "hybrid" and step % 2 else {},
-             writes=int(load != "idle"))
+        {"size": size, "load": load, "mode": mode, "session": session, "step": step,
+             "ms": 10000 if not step else 300 if step % 2 else 10, "ok": True,
+             "sql": {"nearest": 250} if mode == "hybrid" and step % 2 else {},
+             "writes": int(load != "idle")}
         for size, load, mode, session, step in product(
             [32, 1000, 10000, 100000], ["idle", "ingest", "rebuild"],
             ["hybrid", "lexical"], range(3), range(35)
@@ -34,9 +34,18 @@ def test_first_requests_and_repeats_reported_separately():
         assert record["overlapping_writes"] == (0 if record["load"] == "idle" else 102)
 
 
+def test_keyword_report_requires_explicit_scope_and_complete_matrix():
+    rows = [r for r in matrix() if r["mode"] == "lexical"]
+    assert len(summarize(rows, lexical_only=True)) == 12
+    with pytest.raises(ValueError):
+        summarize(rows)
+    with pytest.raises(ValueError):
+        summarize(rows[:-1], lexical_only=True)
+
+
 def test_incomplete_duplicate_failed_and_invalid_records_are_rejected():
     rows = matrix()
-    for bad in [rows[:-1], rows + rows[:1], rows[1:] + [dict(rows[0], ok=False)],
-                rows[1:] + [dict(rows[0], ms=float("nan"))]]:
+    for bad in [rows[:-1], rows + rows[:1], [*rows[1:], dict(rows[0], ok=False)],
+                [*rows[1:], dict(rows[0], ms=float("nan"))]]:
         with pytest.raises(ValueError):
             summarize(bad)

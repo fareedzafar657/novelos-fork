@@ -173,18 +173,8 @@ class Scope:
         return scores, coverage
 
     def candidates(self, s: Session, wanted: set[str], scored: dict):
-        # ASCII lowercasing is exact under C. Never prune Unicode text on
-        # this basis: Python additionally handles NFKC, macrons and CJK.
         params = {**self.params, "ids": list(scored)}
-        clauses = ["m.id = ANY(CAST(:ids AS varchar[]))"]
-        if wanted:
-            terms = sorted(t for t in candidate_terms(wanted) if t.isascii())
-            clauses.append("octet_length(m.content) <> length(m.content)")
-            if len(terms) > 16:
-                clauses.append("true")
-            for n, term in enumerate(terms[:16]):
-                params[f"term{n}"] = term
-                clauses.append(f"""strpos(lower(m.content COLLATE "C"), :term{n}) > 0""")
+        clauses = ["m.id = ANY(CAST(:ids AS varchar[]))", *_terms(params, wanted)]
         sql = text(
             f"""
             SELECT m.id, m.content, m.kind, m.chapter FROM memory m
@@ -194,10 +184,63 @@ class Scope:
         return s.execute(sql, params)
 
 
-def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None:
+def _terms(params: dict, wanted: set[str]) -> list[str]:
+    # ASCII lowercasing is exact under C. Never prune Unicode text on
+    # this basis: Python additionally handles NFKC, macrons and CJK.
+    if not wanted:
+        return []
+    terms = sorted(t for t in candidate_terms(wanted) if t.isascii())
+    if len(terms) > 16:
+        return ["true"]
+    clauses = ["octet_length(m.content) <> length(m.content)"]
+    for n, term in enumerate(terms):
+        params[f"term{n}"] = term
+        clauses.append(f"""strpos(lower(m.content COLLATE "C"), :term{n}) > 0""")
+    return clauses
+
+
+def large_scope(s: Session, pid: str, agent: str, chapter: int | None) -> dict | None:
     params = {"pid": pid, "agent": agent, "chapter": chapter}
     probe = text(f"SELECT 1 FROM memory m WHERE {_SCOPE} OFFSET 999 LIMIT 1")  # noqa: S608
-    if not s.scalar(probe, params):
+    return params if s.scalar(probe, params) else None
+
+
+def lexical_rows(s: Session, params: dict, wanted: set[str]) -> tuple[int, dict]:
+    """Read all lexical ranking inputs in one statement, without vector state."""
+    bindings = params.copy()
+    predicate = " OR ".join(_terms(bindings, wanted)) or "false"
+    # Count and select IDs in one pass. Fetch bodies by primary key in the
+    # same MVCC snapshot. The left join preserves the count on a miss.
+    sql = text(f"""
+        WITH matches AS (
+            SELECT count(*) AS total, array_agg(m.id) FILTER (WHERE {predicate}) AS ids
+              FROM memory m WHERE {_SCOPE}
+        )
+        SELECT m.id, m.content, m.kind, m.chapter, m.ctid::text, m.xmin::text, matches.total
+          FROM matches LEFT JOIN memory m ON m.id = ANY(matches.ids) AND {_SCOPE}
+    """)  # noqa: S608
+    rows = {}
+    count = 0
+    for key, body, kind, chapter, tid, xid, total in s.execute(sql, bindings):
+        count = total
+        if key is not None:
+            rows[key] = (body, kind, chapter, tid, xid)
+    return count, rows
+
+
+def lexical_search(s: Session, params: dict, wanted: set[str]) -> tuple[int, dict]:
+    before = _view(s, params)
+    result = lexical_rows(s, params, wanted)
+    # Avoid sorting and hashing every row on unrelated commits. Compare all
+    # inputs (including candidate versions) if visibility may have changed.
+    if (before is None or before != _view(s, params)) and result != lexical_rows(s, params, wanted):
+        return 0, {}
+    return result
+
+
+def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None:
+    params = large_scope(s, pid, agent, chapter)
+    if not params:
         return None
     view = _view(s, params)
     recent: _Recent | None = s.connection().info.get(_SLOT)

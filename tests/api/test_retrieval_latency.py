@@ -120,7 +120,7 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
     report = Path(os.environ["NOVEL_OS_LATENCY_REPORT"])
     with report.open("a", encoding="utf8") as out, measure_sql() as phases:
         for condition in ("idle", "ingest", "rebuild"):
-            for mode in ("hybrid", "lexical"):
+            for mode in (("lexical",) if os.getenv("NOVEL_OS_LEXICAL_ONLY") == "1" else ("hybrid", "lexical")):
                 for run in range(3):
                     # Discard pooled connections and their local shortlist. Leave
                     # PostgreSQL and OS page caches intact. No competing test suites.
@@ -131,8 +131,8 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                             phases.clear()
                             writes = len(batches)
                             start = time.perf_counter()
-                            row = dict(size=size, load=condition, mode=mode, session=run, step=i,
-                                       query=query, timestamp=time.time(), ok=False)
+                            row = {"size": size, "load": condition, "mode": mode, "session": run, "step": i,
+                                       "query": query, "timestamp": time.time(), "ok": False}
                             try:
                                 result = search(client, url, query, mode=mode, kind="memory")
                                 assert result["hits"][0]["text"] == "Moonstone lighthouse"

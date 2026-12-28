@@ -366,13 +366,18 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
     if trace is not None:
         trace.clear()
     scope = None
+    lexical_params = None
     if (trace is None and q.kind != "library" and q.branch == "main" and q.perspective == "narrator"
             and s.get_bind().dialect.name == "postgresql"):
         s.flush()
-        scope = pg_candidates.scope(s, pid, q.agent, q.chapter)
+        if q.mode == "lexical":
+            lexical_params = pg_candidates.large_scope(s, pid, q.agent, q.chapter)
+        else:
+            scope = pg_candidates.scope(s, pid, q.agent, q.chapter)
     # Library aliases still participate in expansion, ambiguity and fusion.
-    selection = q.model_copy(update={"kind": "library"}) if scope else q
-    docs = [] if scope and q.kind == "memory" else documents(s, pid, selection)
+    scoped = scope is not None or lexical_params is not None
+    selection = q.model_copy(update={"kind": "library"}) if scoped else q
+    docs = [] if scoped and q.kind == "memory" else documents(s, pid, selection)
     expanded, ambiguous = resolve(s, pid, q, docs)
     if ambiguous:
         if trace is not None:
@@ -380,15 +385,22 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
         return {"hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
     scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query, scope)
     fallback = q.mode != "lexical" and not scores
-    if scope or any(v != "no active index" for v in coverage.values()):
+    if scoped or any(v != "no active index" for v in coverage.values()):
         # A grant, release or manuscript may change during a slow provider request.
         s.expire_all()
-        current = [] if scope and q.kind == "memory" else documents(s, pid, selection)
+        current = [] if scoped and q.kind == "memory" else documents(s, pid, selection)
         if set(docs) != set(current) or resolve(s, pid, q, current) != (expanded, ambiguous):
             raise HTTPException(409, "Search scope changed. Run the search again.")
     effective = q.model_copy(update={"mode": "lexical"}) if fallback and q.mode == "hybrid" else q
     total = None
-    if scope:
+    if lexical_params:
+        count, rows = pg_candidates.lexical_search(s, lexical_params, tokens(expanded))
+        if not count:
+            raise HTTPException(409, "Search scope changed. Run the search again.")
+        total = len(docs) + count
+        for key, (body, kind, chapter, _, _) in rows.items():
+            docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
+    elif scope:
         total = len(docs) + scope.count
         wanted = tokens(expanded) if effective.mode != "vector" else set()
         for key, body, kind, chapter in scope.candidates(s, wanted, scores):

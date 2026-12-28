@@ -115,6 +115,12 @@ diagnostics for selective synthetic searches. Capture host and container
 resource use separately. Record any competing workload and retain raw
 observations locally with the tested revision.
 
+For a focused keyword run, use `python -m scripts.docker_db lexical` and then
+`python -m scripts.retrieval_latency --lexical-only .novelos-db/lexical-YYYYMMDD-HHMMSS.jsonl`
+with the printed filename. This runs the same four sizes and three writer
+conditions with 102 warm searches each. The default report still requires
+both modes and rejects keyword-only results as incomplete.
+
 ### Synthetic vector width check
 
 For an additional storage and CPU stress check, run

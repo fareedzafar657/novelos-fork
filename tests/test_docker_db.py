@@ -79,7 +79,7 @@ def test_interrupted_dump_preserves_previous_archive(tmp_path, monkeypatch):
     assert good.read_bytes() == b"complete"
 
 
-@pytest.mark.parametrize("command", ["drill", "latency", "dimensions"])
+@pytest.mark.parametrize("command", ["drill", "latency", "dimensions", "lexical"])
 def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
     monkeypatch.setattr(db, "LOCAL", tmp_path)
     (tmp_path / "test_app").write_text("synthetic")
@@ -94,7 +94,9 @@ def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
     db.main()
     assert calls[0]["NOVEL_OS_DATABASE_URL"].endswith(":55434/novel_os_test")
     if command != "drill":
-        assert calls[0][f"NOVEL_OS_{command.upper()}_REPORT"] == str(next(tmp_path.glob(f"{command}-*.jsonl")))
+        report = "latency" if command == "lexical" else command
+        assert calls[0][f"NOVEL_OS_{report.upper()}_REPORT"] == str(next(tmp_path.glob(f"{command}-*.jsonl")))
+        assert (calls[0].get("NOVEL_OS_LEXICAL_ONLY") == "1") == (command == "lexical")
         assert calls[0]["NOVEL_OS_LLM"] == "fake"
     else:
         assert calls[0]["NOVEL_OS_DOCKER_DRILL"] == "1"

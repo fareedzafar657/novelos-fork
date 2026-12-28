@@ -11,7 +11,7 @@ from test_retrieval_scale import seed
 from test_universe_membership import change
 
 from server.db import engine
-from server.models import Agent, IndexGeneration, IndexVector, Memory
+from server.models import Agent, IndexGeneration, IndexVector, Memory, ProjectAccess
 from server.models.story_state import StoryRecord
 from server.services import pg_candidates, retrieval
 
@@ -29,7 +29,10 @@ def large(client, project, monkeypatch):
 def compare(pid, query, **fields):
     q = retrieval.Query(query=query, **fields)
     with Session(engine()) as s:
-        assert pg_candidates.scope(s, pid, q.agent, q.chapter)
+        if q.mode == "lexical":
+            assert pg_candidates.large_scope(s, pid, q.agent, q.chapter)
+        else:
+            assert pg_candidates.scope(s, pid, q.agent, q.chapter)
         expected = retrieval.search(s, pid, q, trace={})
         settings = text("SELECT current_setting('enable_nestloop'), current_setting('enable_hashagg'), "
                         "current_setting('work_mem')")
@@ -144,6 +147,66 @@ def test_selective_search_avoids_full_materialization(large, monkeypatch):
         result = retrieval.search(s, pid, retrieval.Query(query="Moonstone", kind="memory"))
         assert result["coverage"]["memory"] == "ready"
         assert result["hits"][0]["text"] == "Moonstone lighthouse"
+
+
+def test_lexical_ranking_without_vector_snapshot(large, monkeypatch):
+    pid, _ = large
+    monkeypatch.setattr(pg_candidates, "_snapshot", lambda *a: pytest.fail("Full version sort"))
+    monkeypatch.setattr(retrieval, "encode", lambda *a, **kw: pytest.fail("Encoder called"))
+    with Session(engine()) as s:
+        s.add(Memory(project_id=pid, kind="fact", content="Moonstone future", valid_from_chapter=7))
+        s.add(Memory(project_id=pid, kind="fact", content="Moonstone expired", valid_to_chapter=5))
+        s.commit()
+    for query in ("Moonstone", "record", "absent", " ".join(f"word{i}" for i in range(18))):
+        result = compare(pid, query, kind="memory", mode="lexical", chapter=5)
+        assert "future" not in str(result) and "expired" not in str(result)
+    with Session(engine()) as s:
+        s.execute(text("UPDATE memory SET content='Replacement' WHERE project_id=:pid AND id='1100'"), {"pid": pid})
+        q = retrieval.Query(query="Moonstone", kind="memory", mode="lexical", chapter=5)
+        assert not retrieval.search(s, pid, q)["hits"]
+
+
+@pytest.mark.parametrize("change", [
+    "unrelated", "nonmatch", "edit", "same-text", "new-match", "count", "protect", "bind",
+])
+def test_lexical_concurrent_commit(client, large, monkeypatch, change):
+    pid, _ = large
+    other = client.post("/api/projects", json={"title": "Separate book"}).json()["id"]
+    read = pg_candidates.lexical_rows
+    calls = []
+
+    def interrupt(s, params, wanted):
+        result = read(s, params, wanted)
+        calls.append(True)
+        if len(calls) == 1:
+            with Session(engine()) as writer:
+                if change == "protect":
+                    writer.add(ProjectAccess(project_id=pid))
+                elif change == "bind":
+                    writer.add(StoryRecord(project_id=pid, memory_id="1"))
+                elif change in ("unrelated", "count"):
+                    book = other if change == "unrelated" else pid
+                    writer.add(Memory(project_id=book, kind="fact", content="Harbor"))
+                elif change in ("nonmatch", "same-text"):
+                    writer.execute(text("UPDATE memory SET importance=0.8 WHERE project_id=:pid AND id=:key"),
+                                   {"pid": pid, "key": "1" if change == "nonmatch" else "1100"})
+                else:
+                    writer.execute(text("UPDATE memory SET content='Moonstone changed' "
+                                        "WHERE project_id=:pid AND id=:key"),
+                                   {"pid": pid, "key": "1" if change == "new-match" else "1100"})
+                writer.commit()
+        return result
+
+    monkeypatch.setattr(pg_candidates, "lexical_rows", interrupt)
+    q = retrieval.Query(query="Moonstone", kind="memory", mode="lexical")
+    with Session(engine()) as s:
+        if change in ("unrelated", "nonmatch"):
+            assert retrieval.search(s, pid, q)["hits"][0]["text"] == "Moonstone lighthouse"
+        else:
+            with pytest.raises(retrieval.HTTPException) as exc:
+                retrieval.search(s, pid, q)
+            assert exc.value.status_code == 409
+    assert len(calls) == 2
 
 
 def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
