@@ -98,10 +98,12 @@ def has_native(s: Session) -> bool:
 # Score each visible fingerprint once. The generation/fingerprint unique
 # constraint gives at most one vector per group. Keep one missing-coverage
 # sentinel outside the top 120, even if thousands of passages lack vectors.
+# Ordered aggregation lets workers sort narrow rows without serializing a
+# partial array per distinct fingerprint for another aggregate on the leader.
 _NEAREST = text(
     f"""
     WITH grouped AS (
-        SELECT {_HASH} COLLATE "C" AS fingerprint, array_agg(m.id) AS ids
+        SELECT {_HASH} COLLATE "C" AS fingerprint, array_agg(m.id ORDER BY m.id COLLATE "C") AS ids
           FROM memory m WHERE {_SCOPE} AND {_EMBED}
          GROUP BY 1
     ), scored AS MATERIALIZED (
@@ -249,8 +251,15 @@ class Scope:
             # Stream groups after sorting instead of keeping one live array per fingerprint.
             s.execute(text("SET LOCAL enable_hashagg = off"))
             s.execute(text("SET LOCAL work_mem = '24MB'"))
+            native = has_native(s)
+            if native and self.count >= 50_000:
+                # Fresh statistics can underestimate the intersection of book
+                # and generation, building two dense bitmaps for the same rows.
+                # Favor a direct scan and allow parallel fingerprint sorting.
+                s.execute(text("SET LOCAL enable_bitmapscan = off"))
+                s.execute(text("SET LOCAL min_parallel_table_scan_size = '2MB'"))
             with index_pacing.scanning():
-                rows = s.execute(_NEAREST if has_native(s) else _JSON_NEAREST, params).all()
+                rows = s.execute(_NEAREST if native else _JSON_NEAREST, params).all()
             read.rollback()
         partial = bool(rows and rows[0].fingerprint is None)
         if partial:

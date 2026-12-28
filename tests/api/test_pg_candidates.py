@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 from test_hybrid_search import add, root, search
 from test_release_policy import approve, publish, setup, source, submit
@@ -355,6 +356,40 @@ def test_vector_edit_during_cached_lookup_requires_retry(large, monkeypatch):
             retrieval.search(s, pid, query)
         assert error.value.status_code == 409
         assert not pg_candidates.scope(s, pid, "", None).recent.matches
+
+
+def test_large_native_scoring_matches_serial_and_restores_planner(project, monkeypatch):
+    pid = project["id"]
+    seed(pid, 50_000)
+    settings = text("SELECT current_setting('enable_bitmapscan'), "
+                    "current_setting('min_parallel_table_scan_size')")
+    execute = Session.execute
+    observed = []
+
+    def inspect(self, statement, *args, **kwargs):
+        if statement is pg_candidates._NEAREST or statement is pg_candidates._JSON_NEAREST:
+            observed.append(tuple(execute(self, settings).one()))
+        return execute(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "execute", inspect)
+    with Session(engine()) as s:
+        s.execute(text("SET LOCAL enable_bitmapscan = on"))
+        s.execute(text("SET LOCAL min_parallel_table_scan_size = '8MB'"))
+        gid = retrieval.active(s, pid, "memory").id
+        scope = pg_candidates.scope(s, pid, "", None)
+        assert scope.count == 50_000 and pg_candidates.has_native(s)
+        scores, coverage = scope.nearest(s, gid, [1, 0, 0])
+        assert coverage == "ready" and scores["50000"] == 1
+        assert s.execute(settings).one() == ("on", "8MB")
+        with pytest.raises(DBAPIError, match="different vector dimensions"):
+            scope.nearest(s, gid, [1, 0])
+        assert s.execute(settings).one() == ("on", "8MB")
+        # All but one vector tie. Check the complete cutoff and duplicate IDs
+        # against the serial JSON path without reusing the native shortlist.
+        s.execute(text("SET LOCAL max_parallel_workers_per_gather = 0"))
+        monkeypatch.setattr(pg_candidates, "has_native", lambda s: False)
+        assert replace(scope, recent=None).nearest(s, gid, [1, 0, 0]) == (scores, coverage)
+        assert observed == [("off", "2MB"), ("off", "2MB"), ("on", "8MB")]
 
 
 def test_partial_index_preserves_full_top_120_and_duplicates(large):
