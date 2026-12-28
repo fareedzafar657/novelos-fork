@@ -149,7 +149,8 @@ def test_populated_upgrade_rollback_and_retry(isolated_database):
             db.init_db()
             check_book()
             with db.engine().begin() as conn:
-                assert compare_metadata(MigrationContext.configure(conn), SQLModel.metadata) == []
+                ctx = MigrationContext.configure(conn, opts={"include_object": db.include_schema_object})
+                assert compare_metadata(ctx, SQLModel.metadata) == []
                 if attempt == 0:
                     cfg.attributes["connection"] = conn
                     command.downgrade(cfg, PRE_CACHE)

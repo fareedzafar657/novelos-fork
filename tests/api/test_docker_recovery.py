@@ -12,13 +12,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
+from sqlmodel import Session
 from test_dispatch_policy import GRANT, LIMIT, configure
+from test_hybrid_search import PROFILE
 from test_publish import _png, _upload
 from test_release_policy import approve, link, ok, publish, setup, source, submit
 
 from scripts.docker_db import client_env, compose
 from server import db
 from server.main import create_app
+from server.models import IndexGeneration, IndexVector
 from server.services import dispatch_policy
 
 pytestmark = pytest.mark.skipif(os.getenv("NOVEL_OS_DOCKER_DRILL") != "1", reason="explicit Docker drill only")
@@ -78,6 +81,16 @@ def test_independent_restore(isolated_database, tmp_path, monkeypatch, record_pr
         assert previous and "East Arch" in str(previous)
         configure(c, pid, [], revision=1)
         private = ok(c.post(root + "/manuscript-review/run", json={"trigger": "manual"}))
+    # pg_dump stores the portable source. The restored server must regenerate
+    # the same native value, included in the complete row digests below.
+    with Session(db.engine()) as s:
+        generation = IndexGeneration(project_id=pid, kind="memory", profile=PROFILE, status="inactive")
+        s.add(generation)
+        s.flush()
+        s.add(IndexVector(project_id=pid, generation_id=generation.id,
+                          fingerprint="restore-probe", values=[0.6, 0.8, 0]))
+        s.commit()
+        assert s.scalar(text("SELECT embedding::text FROM indexvector WHERE fingerprint='restore-probe'")) == "[0.6,0.8,0]"
     before = inventory(schema)
     db.reset_engine()
     media = Path("media", pid, image["sha256"] + ".png")

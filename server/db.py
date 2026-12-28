@@ -11,11 +11,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from sqlalchemy import event
+from sqlalchemy.types import UserDefinedType
 from sqlmodel import Session, SQLModel, create_engine
 
 from .config import settings
 
 _engine = None
+
+
+class _Vector(UserDefinedType):
+    """Reflection only. The generated column is never bound by the ORM."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kwargs):
+        return "public.vector"
 
 
 def engine():
@@ -38,6 +48,11 @@ def engine():
                 cur.execute("PRAGMA busy_timeout=5000")
                 cur.close()
         else:
+            if _engine.dialect.name == "postgresql":
+                # Alembic may see a qualified name under an isolated search path.
+                dialect = _engine.dialect
+                dialect.ischema_names = {**dialect.ischema_names, "public.vector": _Vector, "vector": _Vector}
+
             @event.listens_for(_engine, "connect")
             def _utc(conn, _record):
                 # models.base.now() is tz-aware UTC, stored in naive DateTime
@@ -56,6 +71,19 @@ def reset_engine() -> None:
         _engine.dispose()
     _engine = None
     settings.cache_clear()
+
+
+def include_schema_object(obj, name, type_, reflected, compare_to):
+    """Keep the database-generated pgvector projection out of portable ORM diffs.
+
+    Only the stored expression is managed by hand. A regular column with
+    this name, or any other unmapped column, must still raise schema drift.
+    """
+    return not (
+        reflected and type_ == "column" and name == "embedding"
+        and obj.table.name == "indexvector" and isinstance(obj.type, _Vector) and obj.computed is not None
+        and obj.computed.persisted and compare_to is None
+    )
 
 
 def _alembic_config():

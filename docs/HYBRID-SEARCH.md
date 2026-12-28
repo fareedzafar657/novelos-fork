@@ -38,7 +38,15 @@ Validation checks current eligibility, fingerprint coverage, dimensions, finite 
 
 ## Ranking and verification
 
-Search normalizes multilingual names and glossary spellings. English word matching and Japanese character and bigram matching run over current authorized text. Exact semantic distance uses pgvector on PostgreSQL, with a portable JSON representation cast to public.vector after filtering. SQLite uses exact cosine over the same data. No approximate index or extra database service is required.
+Search normalizes multilingual names and glossary spellings. English word matching and Japanese character and bigram matching run over current authorized text. PostgreSQL uses exact pgvector cosine distance. SQLite computes exact cosine from the portable JSON values. No approximate index or extra database service is required.
+
+## Native PostgreSQL storage
+
+Migration `cb4e61a07df2` adds a stored generated `indexvector.embedding` column when pgvector is installed in `public`. PostgreSQL computes it once for existing rows and maintains it on writes, including bulk imports. The original JSON stays authoritative for portable backups and rollback. Different generations can have different widths. The search filters by book, generation and current eligibility before scoring.
+
+The migration rewrites and locks the vector table. Allow space for the additional column, temporary copies and WAL. Rehearse on a disposable copy before starting an upgraded server against a populated database. Invalid legacy values that cannot be cast will abort the transaction. Inspect the affected generation on a copy before retrying. Downgrading to `ad607abbce30` drops the projection and preserves the original JSON. Neither direction installs or removes pgvector.
+
+SQLite and plain PostgreSQL skip this column. If pgvector is enabled after the migration, searches can still use the previous JSON cast. To enable the projection in that case, rehearse downgrading this revision and reapplying it with pgvector available. See the [Docker width probe](DOCKER.md#synthetic-vector-width-check) for a synthetic comparison.
 
 For short English memory questions about color, material or shape, agent recall and the keyword channel also recognize a small vocabulary of related descriptions. For example, a question about a flag's material can find a silk banner. Both a subject and a property cue must match. Indirect terms have 65% of a literal term's weight. This runs locally after eligibility checks. It adds no library aliases, changes no stored facts and needs no index rebuild. Unrecognized paraphrases still depend on literal matches or a configured encoder.
 

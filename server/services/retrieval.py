@@ -168,7 +168,7 @@ def lexical(docs: list[Document], query: str, corpus_size: int | None = None) ->
     total = len(docs) if corpus_size is None else corpus_size
     # Retain only matching terms, not a second copy of the tokenized corpus.
     matches = {}
-    freq = Counter()
+    freq: Counter[str] = Counter()
     for doc in docs:
         bag = tokens(" ".join((doc.body, *doc.aliases)))
         related = related_terms(wanted, bag) if doc.kind == "memory" else set()
@@ -195,18 +195,22 @@ def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vecto
     if not fingerprints:
         return {}
     if s.get_bind().dialect.name == "postgresql":
-        # Portable JSON at rest. Materialize only authorized hashes before exact pgvector distance.
-        sql = text("""
+        # Only materialize authorized fingerprints, including on older schemas.
+        statement = """
             WITH eligible AS MATERIALIZED (
-                SELECT fingerprint, "values" AS v FROM indexvector
+                SELECT fingerprint, embedding AS v FROM indexvector
                  WHERE project_id=:pid AND generation_id=:gid AND fingerprint = ANY(:allowed)
             )
-            SELECT fingerprint, 1 - (CAST(CAST(v AS text) AS public.vector)
+            SELECT fingerprint, 1 - (v
                 OPERATOR(public.<=>) CAST(:query AS public.vector)) AS similarity
               FROM eligible ORDER BY similarity DESC, fingerprint LIMIT 120
-        """)
-        result = s.execute(sql, {"pid": generation.project_id, "gid": generation.id,
-                                 "allowed": sorted(fingerprints), "query": json.dumps(vector)})
+        """
+        if not pg_candidates.has_native(s):
+            statement = statement.replace("embedding AS v", '"values"::text::public.vector AS v')
+        result = s.execute(text(statement), {
+            "pid": generation.project_id, "gid": generation.id,
+            "allowed": sorted(fingerprints), "query": json.dumps(vector),
+        })
         return {key: float(score) for key, score in result}
     rows = (row for batch in fingerprint_batches(s, fingerprints)
             for row in s.exec(select(IndexVector).where(IndexVector.project_id == generation.project_id,
@@ -338,7 +342,7 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str,
                 scores.update(matches)
                 continue
             allowed = {d.fingerprint for d in eligible}
-            indexed = set()
+            indexed: set[str] = set()
             for batch in fingerprint_batches(s, allowed):
                 indexed.update(s.exec(select(IndexVector.fingerprint).where(
                     IndexVector.project_id == pid, IndexVector.generation_id == generation.id,

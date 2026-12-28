@@ -49,6 +49,22 @@ _PRESENT = text(
     )
 """  # noqa: S608
 )
+_HAS_NATIVE = text("""
+    SELECT EXISTS (
+        SELECT FROM pg_attribute
+         WHERE attrelid = 'indexvector'::regclass AND attname = 'embedding'
+           AND attgenerated = 's' AND NOT attisdropped
+           AND atttypid = to_regtype('public.vector')
+    )
+""")
+
+
+def has_native(s: Session) -> bool:
+    # A plain PostgreSQL installation may enable pgvector after migrating.
+    # Check the actual relation in this schema, never a process-wide flag.
+    return bool(s.scalar(_HAS_NATIVE))
+
+
 # Group duplicate fingerprints before applying the same top-120 limit as
 # exact(). A single NULL group signals missing coverage, without windowing
 # all rows or transferring the IDs of unindexed passages.
@@ -57,7 +73,7 @@ _NEAREST = text(
     WITH grouped AS (
         SELECT v.fingerprint COLLATE "C" AS fingerprint,
                array_agg(m.id) FILTER (WHERE v.fingerprint IS NOT NULL) AS ids,
-               1 - (v."values"::text::public.vector
+               1 - (v.embedding
                     OPERATOR(public.<=>) CAST(:vector AS public.vector)) AS score
           FROM memory m LEFT JOIN indexvector v
             ON v.project_id = m.project_id AND v.generation_id = :gid AND v.fingerprint = {_HASH}
@@ -68,6 +84,7 @@ _NEAREST = text(
     ORDER BY score DESC NULLS FIRST, fingerprint COLLATE "default" LIMIT 121
 """  # noqa: S608
 )
+_JSON_NEAREST = text(_NEAREST.text.replace("v.embedding", 'v."values"::text::public.vector'))
 
 
 def _snapshot(s: Session, params: dict):
@@ -92,7 +109,7 @@ _SLOT = "novelos.memory_shortlist"
 
 
 def _view(s: Session, params: dict) -> bytes | None:
-    if s.get_bind().dialect.server_version_info < (13,):
+    if (s.get_bind().dialect.server_version_info or ()) < (13,):
         return None
     row = s.execute(_VIEW).first()
     if row is None:
@@ -104,7 +121,7 @@ def _view(s: Session, params: dict) -> bytes | None:
 class _Recent:
     view: bytes
     expires: float
-    summary: tuple
+    summary: tuple[int, bool, bytes]
     vector_key: bytes | None = None
     matches: tuple = ()
     coverage: str = ""
@@ -142,7 +159,7 @@ class Scope:
             # Stream groups after sorting instead of keeping one live array per fingerprint.
             s.execute(text("SET LOCAL enable_hashagg = off"))
             s.execute(text("SET LOCAL work_mem = '24MB'"))
-            rows = s.execute(_NEAREST, params).all()
+            rows = s.execute(_NEAREST if has_native(s) else _JSON_NEAREST, params).all()
             read.rollback()
         partial = bool(rows and rows[0].fingerprint is None)
         if partial:
@@ -183,10 +200,10 @@ def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None
     if not s.scalar(probe, params):
         return None
     view = _view(s, params)
-    recent = s.connection().info.get(_SLOT)
+    recent: _Recent | None = s.connection().info.get(_SLOT)
     if recent and recent.view == view and recent.expires > time.monotonic():
         return Scope(params, *recent.summary, recent)
-    summary = tuple(_snapshot(s, params))
+    summary: tuple[int, bool, bytes] = tuple(_snapshot(s, params))
     recent = _Recent(view, time.monotonic() + 60, summary) if view else None
     snapshot = Scope(params, *summary, recent)
     return snapshot if snapshot.count else None
