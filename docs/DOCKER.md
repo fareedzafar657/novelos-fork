@@ -185,6 +185,25 @@ drill above. The second explicitly analyzes memory, indexvector and
 indexgeneration after loading the synthetic rows. Automatic maintenance
 stays enabled in both runs. Allow extra disk space for temporary files and WAL.
 
+To investigate contention, run `python -m scripts.docker_db diagnose --analyze --contention`
+on an otherwise idle Docker test service with Linux cgroup v2 I/O, CPU and pressure
+counters. Omit `--analyze` to observe automatic statistics collection after loading.
+This variant runs three sessions of four paired blocks. Each half of a block issues
+nine distinct exact hybrid searches. Both halves use identical synthetic vectors,
+alternating which condition runs first. The second project's staging worker either
+commits batches normally or waits between transactions. Automatic maintenance and
+writeback can still run while staging is paused.
+
+Match requests by `session` and `pair`, comparing `active` true with false.
+The drill checks equal ranked hits, ready coverage, a fresh exact plan per request,
+and staging progress only in active windows. Each nine-request window ends with a
+summary of staged rows and test-container counter differences. The counters cover
+the sampling boundaries as well as the searches. They include other test-service
+activity. `rbytes` and `wbytes` sum Linux device accounting, `cpu_us` measures CPU
+time and `io_stall_us` measures time with at least one task stalled on I/O.
+PostgreSQL shared reads can hit the OS cache. Neither those reads nor the
+container counters give a direct measurement of physical host disk latency.
+
 The printed JSONL report contains timings for each request, including the
 eligible-vector existence check (`present`), exact scoring (`nearest`) and
 candidate fetch. Plans for these statements taking at least 5 ms include

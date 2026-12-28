@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from retrieval_contention import BatchGate, paired_searches
 from retrieval_diagnostics import profile as profile_queries
 from sqlalchemy import text
 from sqlmodel import Session
@@ -27,6 +28,8 @@ pytestmark = pytest.mark.skipif(not os.getenv("NOVEL_OS_INDEXING_REPORT"), reaso
 def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     db = engine()
     diagnostic = os.getenv("NOVEL_OS_DIAGNOSTICS")
+    contention = os.getenv("NOVEL_OS_CONTENTION") == "1"
+    assert not contention or diagnostic
     assert db.url.host == "127.0.0.1" and db.url.port == 55434
     if diagnostic:
         assert re.fullmatch(r"novel_os_diag_[0-9a-f]{16}", diagnostic) and db.url.database == diagnostic
@@ -65,6 +68,7 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     batches = index_jobs.staging_batches
     ready = Event()
     committed = []
+    gate = BatchGate()
 
     def observe(*args):
         for action, batch, delay in batches(*args):
@@ -73,6 +77,16 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
             # The worker resumes this iterator only after commit and yield.
             committed.append(len(batch))
             ready.set()
+            if contention:
+                gate.checkpoint()
+
+    base = vectors["Moonstone"].copy()
+
+    def lookup(key):
+        vector = base.copy()
+        vector[key] += 0.001
+        vectors["Moonstone"] = retrieval.normalized(vector, 1024)
+        return search(client, root(project), "Moonstone", mode="hybrid", kind="memory")
 
     monkeypatch.setattr(index_jobs, "staging_batches", observe)
     monkeypatch.setattr(retrieval, "encode", encode)
@@ -98,6 +112,9 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                 offset = len(committed)
                 start = time.perf_counter()
                 with measure_sql() as phases:
+                    if contention:
+                        paired_searches(run, gate, committed, ready, worker, lookup, phases, plans, out)
+                        continue
                     for step in range(35):
                         query = ("Moonstone", "lighthouse")[((step + 1) // 2) % 2]
                         # Both threads borrow pooled connections. Alternating
@@ -134,9 +151,14 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                 print(json.dumps({"session": run, "rows": sum(sizes), "batches": len(sizes), "seconds": seconds,
                                       "rows_per_second": sum(sizes) / seconds, "sizes": sorted(set(sizes))}), file=out)
             finally:
-                with Session(db) as s:
-                    state = index_jobs.control(s, other, key, "cancel")
-                    assert state["status"] == "cancelled"
+                try:
+                    with Session(db) as s:
+                        state = index_jobs.control(s, other, key, "cancel")
+                        assert state["status"] == "cancelled"
+                finally:
+                    gate.enabled.set()
                 assert worker.result()["status"] == "stopped"
+        if contention:
+            return
         assert len(warm) == 102
         print(json.dumps({"warm": len(warm), "p95_ms": p95(warm)}), file=out)

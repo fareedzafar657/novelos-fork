@@ -175,9 +175,12 @@ def main():
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
     parser.add_argument("--analyze", action="store_true", help="Refresh disposable fixture statistics before search")
+    parser.add_argument("--contention", action="store_true", help="Pair exact searches with and without staging writes")
     args = parser.parse_args()
     if args.analyze and args.command != "diagnose":
         parser.error("--analyze requires diagnose")
+    if args.contention and args.command != "diagnose":
+        parser.error("--contention requires diagnose")
     command = args.command
     if args.dimension and command != "latency":
         parser.error("--dimension requires the latency command")
@@ -195,6 +198,8 @@ def main():
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
         if command == "diagnose":
+            if args.contention:
+                env["NOVEL_OS_CONTENTION"] = "1"
             diagnose(env, args.analyze)
         elif command in ("latency", "dimensions", "lexical", "indexing"):
             label = command
