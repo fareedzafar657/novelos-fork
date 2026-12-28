@@ -14,7 +14,7 @@ from sqlmodel import Session, col, select
 
 from .. import llm
 from ..models import Connection, IndexGeneration, IndexVector, Memory, Project, SourceReceipt
-from . import access, index_pacing, pg_candidates
+from . import access, index_pacing, pg_candidates, sufficiency
 from . import localization as loc
 from . import release_review as rr
 from . import story_evidence as story
@@ -55,6 +55,7 @@ class Document:
     subject: str = ""
     embed: bool = False
     origin: str = ""
+    claim: sufficiency.Claim | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -151,7 +152,7 @@ def documents(s: Session, pid: str, q: Query, *, for_index: bool = False) -> lis
                            and not selected["translation"] and not selected["unseen"])
                 location = f"{selected['title']} / {selected['edition']} r{selected['revision']} / {selected['position']}"
                 output.append(Document(fid, "library", label + selected["value"], fact["status"], location,
-                                       names, subject, allowed, selected["origin"]))
+                                       names, subject, allowed, selected["origin"], sufficiency.claim(fact, selected)))
             elif fact["conflict"]:
                 output.append(Document(fid, "library", label + "Conflicting accounts", "disputed", "", names, subject))
     return output
@@ -400,7 +401,7 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
     if ambiguous:
         if trace is not None:
             trace.update(eligible=[d.key for d in docs], ambiguity=ambiguous)
-        return {"hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
+        return {"sufficiency": sufficiency.clarify(), "hits": [], "ambiguity": ambiguous, "coverage": {}, "fallback": False}
     scores, coverage = ({}, {}) if q.mode == "lexical" else semantic_scores(s, pid, docs, q.query, scope)
     fallback = q.mode != "lexical" and not scores
     if scoped or any(v != "no active index" for v in coverage.values()):
@@ -425,5 +426,8 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
             docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
         if not scope.unchanged(s):
             raise HTTPException(409, "Search scope changed. Run the search again.")
-    return {"hits": rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total), "ambiguity": [],
+    hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total)
+    claims = {d.key: d.claim for d in docs if d.claim}
+    decision = sufficiency.assess(q.query, claims, {h["id"] for h in hits if h["kind"] == "library" and h["locator"]})
+    return {"sufficiency": decision, "hits": hits, "ambiguity": [],
             "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}

@@ -181,6 +181,7 @@ def test_release_and_structured_ambiguity(client, project):
     change(client, project, version)
     assert "structured" in search(client, url, "川口")["hits"][0]["ranks"]
     assert search(client, url, "Pass")["ambiguity"] == ["East Pass", "River Pass"]
+    assert search(client, url, "Pass name")["sufficiency"]["decision"] == "clarify"
     assert client.post(url + "/retrieval/indexes", json={**PROFILE, "kind": "library"}).status_code == 409
     client.post(sources + "/" + rid + "/remove").raise_for_status()
     assert not search(client, url, "川口")["hits"]

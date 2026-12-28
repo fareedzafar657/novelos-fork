@@ -2,7 +2,34 @@
 
 from test_audience_scope import Book
 from test_finding_scope import ask
+from test_hybrid_search import add, search
 from test_release_policy import apply, approve, link, ok, publish, setup, source, submit
+
+
+def test_canon_decisions_require_a_specific_packed_claim(client):
+    url, root = setup(client)
+    receipt = source(client, root, "Register")
+    item = submit(client, url, receipt, subject="Reed Gate", attribute="key", value="brass", aliases=["East Door"])
+    fan = submit(client, url, receipt, subject="Oak", attribute="key", value="wax", basis="fanon")
+    approve(client, url, item, fan)
+    path = link(client, "Desk", publish(client, url))
+    book = path.removesuffix("/evidence")
+    add(client, book, "Reed Gate height is two meters.")
+    for question in ("Reed Gate key", "What is the key of East Door?"):
+        for result in (ask(client, path, question), search(client, book, question)):
+            assert result["sufficiency"]["decision"] == "supported"
+            assert result["sufficiency"]["id"] == item["fact"]
+    for question in ("Reed Gate height", "Reed Gate key after winter", "Oak key",
+                     "Is Reed Gate brass?", "Where is brass?", "Who is Reed Gate?", "brass", "unrelated"):
+        for result in (ask(client, path, question), search(client, book, question)):
+            assert result["sufficiency"]["decision"] == "abstain"
+            assert "id" not in result["sufficiency"]
+    assert search(client, book, "Reed Gate height")["hits"]
+    assert ask(client, path, "Reed Gate key", chapter=1)["sufficiency"]["decision"] == "abstain"
+    assert search(client, book, "Reed Gate key", mode="vector")["sufficiency"]["decision"] == "abstain"
+    client.post(root + "/" + receipt + "/remove").raise_for_status()
+    for result in (ask(client, path, "Reed Gate key"), search(client, book, "Reed Gate key")):
+        assert result["sufficiency"]["decision"] == "abstain"
 
 
 def test_claim_scope_and_superseded_citations(client):

@@ -48,6 +48,33 @@ A transaction-scoped PostgreSQL advisory lock serializes staging batches across 
 
 Validation checks current eligibility, fingerprint coverage, dimensions, finite nonzero vectors and exact lookup. Success switches generations in one transaction and retains the previous one for rollback. A failed build leaves the active index in use. If material changes mid-build, review the changes and resume. Only authorized current fingerprints are scored.
 
+## When a result answers a canon question
+
+The search and evidence context responses include `sufficiency`. Read its
+`decision` before presenting a canon answer. A candidate can have a verified
+source and still fail to answer the question.
+
+- `supported` identifies one fact by `id`. Use only the corresponding library
+  hit or Canon card and its selected citation. The decision covers the recorded
+  value alone. It does not verify a draft or proposed interpretation.
+- `clarify` asks the author to disambiguate a name or field.
+- `abstain` leaves the answer unknown. Read `reason` and keep any results as
+  research leads. Missing decisions also give no authority to answer.
+
+The local check recognizes single subject and field lookups, selected aliases,
+English possessive and “of” questions, and Japanese forms such as
+`地名の属性は？`. It requires an eligible direct verified selection with a
+locator, no unresolved conflict or book override, and a matching result in
+the final pack. A matching vector, source vote, story memory or fan theory
+alone cannot satisfy it. Search and the evidence drawer have different
+packing limits, so each checks its own results.
+
+Free-form paraphrases, yes/no questions, multiple claims and temporal
+qualifiers can require manual review. This is a conservative field lookup,
+not a general language entailment model. The Researcher prompt requests
+citations and abstention from unsupported claims. Generated chat is not
+automatically validated by this decision.
+
 ## Ranking and verification
 
 Search normalizes multilingual names and glossary spellings. English word matching and Japanese character and bigram matching run over current authorized text. PostgreSQL uses exact pgvector cosine distance. SQLite computes exact cosine from the portable JSON values. No approximate index or extra database service is required.

@@ -28,7 +28,11 @@ ROLE_PROMPT_DIR = {
 RESEARCHER_PROMPT = (
     "You are the Researcher on a novel-writing team. You find and summarise real-world facts the book "
     "depends on (history, science, places, professions), flag what is uncertain, and keep answers short "
-    "and cited where possible."
+    "and cited where possible. For canon questions, treat recalled memories and search matches as leads. "
+    "Only state a canon answer when a direct, uncontested source in the supplied evidence supports the "
+    "specific question. Cite its locator. Ask for clarification if the subject is ambiguous. Otherwise, "
+    "when support is missing or disputed, say the answer is unknown and identify what evidence is needed. "
+    "Keep book overrides and fan theories separate from canon."
 )
 
 DEFAULT_TASK = {"architect": "plan", "scribe": "draft", "editor": "edit", "guardian": "check",

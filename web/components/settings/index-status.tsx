@@ -59,11 +59,14 @@ function Workspace({ pid }: { pid: string }) {
       Hybrid and vector queries may send the question to each approved embedding provider.</p>
     {search.error && <p role="alert">{search.error.message}</p>}
     {result && <div className="space-y-2" aria-live="polite">
+      <p><strong>Canon · {result.sufficiency.decision}</strong> {result.sufficiency.reason}</p>
       {result.fallback && <p>Semantic search unavailable. Showing keyword matches.</p>}
       {Object.entries(result.coverage).map(([kind, state]) => <p key={kind}>{kind} · {state}</p>)}
       {result.ambiguity.length > 0 ? <p>Which did you mean? {result.ambiguity.join(" / ")}</p>
         : !result.hits.length && <p>No eligible results.</p>}
       {result.hits.map(h => <article className="break-words rounded-lg border border-rule p-3" key={h.id}>
+        {h.kind === "library" && result.sufficiency.decision === "supported" && result.sufficiency.id === h.id &&
+          <p className="font-medium">Supporting fact</p>}
         <p className="font-semibold text-ink">{h.text}</p>
         <p>{h.kind} · {h.status} · {h.locator}</p>
         <small>{Object.entries(h.ranks).map(([method, rank]) => method + " #" + rank).join(" · ")}</small>

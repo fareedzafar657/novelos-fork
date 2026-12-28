@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 
 from ..models import Chapter, FindingReview, Memory, Project
 from ..models.base import now
-from . import access, retrieval
+from . import access, retrieval, sufficiency
 from . import release_review as rr
 from . import story_evidence as story
 from .continuity import continuity_findings
@@ -109,7 +109,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     if cut is not None and not policy:
         docs = [d for d in docs if not (m := memories.get(d.key)) or (m.chapter or 0) <= cut]
     rules = [d for d in docs if (m := memories.get(d.key)) and access.mandatory(m)]
-    result: dict = {"rules": [], "cards": [], "findings": [], "gaps": [], "ambiguity": [],
+    result: dict = {"sufficiency": sufficiency.abstain(), "rules": [], "cards": [], "findings": [], "gaps": [], "ambiguity": [],
               "scope": "Author comparison" if author else "Restricted story view", "anchor": ref}
     gaps = result["gaps"]
     if not author:
@@ -136,8 +136,10 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
 
     facts = story.library(s, pid) if author else {}
     by_id: dict[str, retrieval.Document] = {}
+    claims = {}
     for fid, f in facts.items():
         accounts = f["accounts"]
+        claims[fid] = sufficiency.claim(f, next((a for a in accounts if a["id"] == f["selected"]), None))
         names = tuple(sorted({n for a in accounts if a["basis"] != "fanon" for n in a["aliases"]}))
         body = " · ".join([f["subject"], f["attribute"], *(a["value"] for a in accounts)])
         by_id[fid] = retrieval.Document(fid, "library", body, f["status"], aliases=names, subject=f["subject"])
@@ -145,6 +147,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     lookup = req.model_copy(update={"chapter": q.chapter})
     expanded, ambiguous = retrieval.resolve(s, pid, lookup, pool)
     if ambiguous:
+        result["sufficiency"] = sufficiency.clarify()
         result["ambiguity"] = ambiguous[:12]
         gaps.append("Clarify the name before choosing evidence.")
         return result
@@ -198,7 +201,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
                 # lexical match is not proof that a proposed answer follows.
                 terms = retrieval.tokens(q.query) - {"do", "does"}
                 claim = " ".join([title, selected["value"], *selected["aliases"]])
-                if not terms or not terms <= retrieval.tokens(claim):
+                if not claims[key].matches(q.query) and (not terms or not terms <= retrieval.tokens(claim)):
                     status = "related evidence"
                     reason = "Partial match only. Leave unsupported details unknown. " + reason
                     gaps.append(f"{title} does not cover all terms in the question.")
@@ -247,7 +250,10 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
         else:
             finding.update(confirmation="", history=[], decision=None)
         include("findings", finding)
-    if not any(c["view"] == "Canon" and c["status"] == "verified" for c in result["cards"]):
+    cited = {c["id"] for c in result["cards"] if c["view"] == "Canon" and c["status"] == "verified"
+             and any(a["selected"] and a["locator"] and not a["superseded"] for a in c["citations"])}
+    result["sufficiency"] = sufficiency.assess(q.query, claims, cited)
+    if result["sufficiency"]["decision"] != "supported":
         gaps.append("No verified canon answer. Add or review an eligible primary source.")
     if (q.candidate or ref) and not result["findings"]:
         gaps.append("No explicit conflict detected in the checked rules. Unstated conditions remain unassessed.")

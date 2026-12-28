@@ -12,7 +12,11 @@ export type Issue = {
   id: string; confirmation: string; kind: string; severity: string; confidence: string; reason: string;
   suggestion: string; decision?: Review; history: Review[]; spans?: {chapter: number; quote: string}[];
 };
+export type Sufficiency =
+  | { decision: "supported"; id: string; reason: string }
+  | { decision: "clarify" | "abstain"; reason: string };
 export type EvidencePack = {
+  sufficiency: Sufficiency;
   scope: string; ambiguity: string[]; gaps: string[]; rules: string[]; findings: Issue[];
   cards: {id: string; view: string; title: string; value: string; status: string; reason: string; citations: Citation[]}[];
 };

@@ -1,5 +1,7 @@
 import { api } from "@/lib/api";
 
+import type { Sufficiency } from "./evidence";
+
 export type Profile = {
   kind: "memory" | "library"; provider: "ollama" | "openai"; model: string; dimension: number;
   languages: string; version: string;
@@ -9,6 +11,7 @@ type Generation = {
   eta: number | null; reason: string; created: string;
 };
 type Result = {
+  sufficiency: Sufficiency;
   hits: { id: string; kind: string; status: string; text: string; locator: string; ranks: Record<string, number> }[];
   fallback: boolean; ambiguity: string[]; coverage: Record<string, string>;
 };
