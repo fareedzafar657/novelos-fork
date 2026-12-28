@@ -173,14 +173,17 @@ def diagnose(env, analyze):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=[
-        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing", "diagnose",
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing", "diagnose", "accuracy",
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
+    parser.add_argument("--encoder", choices=("paraphrase-multilingual:278m", "qwen3-embedding:0.6b"))
     parser.add_argument("--analyze", action="store_true", help="Refresh disposable fixture statistics before search")
     pairing = parser.add_mutually_exclusive_group()
     pairing.add_argument("--contention", action="store_true", help="Pair exact searches with and without staging writes")
     pairing.add_argument("--adaptive", action="store_true", help="Compare current pacing with bounded scan pauses")
     args = parser.parse_args()
+    if bool(args.encoder) != (args.command == "accuracy"):
+        parser.error("accuracy requires --encoder and only accuracy accepts it")
     if args.analyze and args.command != "diagnose":
         parser.error("--analyze requires diagnose")
     if (args.contention or args.adaptive) and args.command != "diagnose":
@@ -201,7 +204,13 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command == "diagnose":
+        if command == "accuracy":
+            report = LOCAL / f"accuracy-{secrets.token_hex(8)}.jsonl"
+            env.update(NOVEL_OS_ACCURACY_REPORT=str(report), NOVEL_OS_ACCURACY_ENCODER=args.encoder)
+            print(f"Writing synthetic accuracy results to {report}", flush=True)
+            run(sys.executable, "-m", "pytest", "-x", "-v", "-o", "addopts=", "--tb=short",
+                "tests/api/test_retrieval_accuracy.py", env=env)
+        elif command == "diagnose":
             if args.contention:
                 env["NOVEL_OS_CONTENTION"] = "1"
             if args.adaptive:

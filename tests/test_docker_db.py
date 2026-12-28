@@ -149,3 +149,19 @@ def test_contention_requires_disposable_diagnostics(monkeypatch, args):
     with pytest.raises(SystemExit) as exc:
         db.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("args", [["accuracy"], ["accuracy", "--encoder", "remote"],
+                                  ["test", "--encoder", "qwen3-embedding:0.6b"]])
+def test_accuracy_requires_explicit_local_profile(monkeypatch, args):
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", *args])
+    with pytest.raises(SystemExit) as exc:
+        db.main()
+    assert exc.value.code == 2
+
+
+def test_accuracy_rejects_development_port(monkeypatch):
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", "accuracy", "--encoder", "qwen3-embedding:0.6b"])
+    monkeypatch.setattr(db, "compose", lambda *a, **kw: SimpleNamespace(stdout="127.0.0.1:55433"))
+    with pytest.raises(SystemExit, match="Unexpected database endpoint"):
+        db.main()

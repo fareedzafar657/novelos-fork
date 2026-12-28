@@ -76,6 +76,53 @@ Migration 7e3b21cd4820 adds two derived tables. Portable book exports exclude th
 
 ## Evaluating evidence retrieval
 
+### Frozen synthetic accuracy drill
+
+This opt-in drill needs the Docker test service on loopback port 55434 and
+an already provisioned local Ollama endpoint on 127.0.0.1 port 51435. It
+checks the selected model digest before embedding synthetic text. It never
+downloads models. Run one encoder at a time. Ordinary tests keep embedding
+disabled. The local fixture is deliberately excluded from Git. The three
+UTF-8 JSON files in `.novelos-db/accuracy-v1/` must match the pinned digest in
+`scripts/eval/retrieval_accuracy.py`. Keep the original private packet for
+replays. Do not replace it with a manuscript.
+
+* `corpus.json` maps opaque IDs to synthetic passages. Memory records have
+  optional chapter bounds and agent restrictions. Library records have a
+  subject and alias and are pinned as reference-only evidence.
+* `questions.json` fixes each family's split, task, language, scope and query.
+* `key.json` lists independent required IDs per family. Each receives grade 3.
+  The key stays outside the project, the index and encoder requests.
+
+Run each desired comparison and use the path it prints for the offline report.
+
+```sh
+python -m scripts.docker_db accuracy --encoder paraphrase-multilingual:278m
+python -m scripts.docker_db accuracy --encoder qwen3-embedding:0.6b
+python -m scripts.eval.retrieval_accuracy .novelos-db/accuracy-<run>.jsonl
+```
+
+Require a successful test exit before interpreting a report. The drill first
+replays the 14 temporal regressions. Each encoder then produces 920 observations.
+The 60 development and 40 held-out families run in both orders with literal,
+lexical, vector and hybrid retrieval, a ten-hit limit and 420 UTF-8 bytes
+including locators. Literal matching is a reference control. A further ten
+development sentinels exercise each mode during a pending replacement,
+revoked permission and a simulated encoder outage. These are repeated
+measurements of the same families. The replacement is held at submission.
+
+Compare forward results and inspect reverse-order differences separately.
+The report resamples answerable families for the paired hybrid minus lexical
+Recall@10 difference. It excludes insufficient and ambiguous cases from rank
+metrics. Check empty results and clarifications separately. A returned hit
+does not establish an answer. Alias queries can use keyword fallback because
+the synthetic library has no embedding rights. Superseded memories remain
+required at earlier chapters even when the current vector index lacks them.
+Once these results inform tuning, use a new independent split to measure
+generalization.
+
+### Scoring an authorized project
+
 Use a disposable project and a frozen list of authorized evidence IDs. Keep test questions, expected answers and traces private. For each question, compare the same chapter, agent, branch, perspective, content type, result limit and byte budget. Repeat in reverse order. Treat unavailable embeddings and keyword fallback as separate conditions.
 
 In a test process, pass a fresh dictionary as the optional `trace` keyword to `server.services.retrieval.search`. It records eligible IDs, ranks per channel, the fused shortlist and the reranked order. Inspect the returned hits for the actual packed IDs. No trace is sent to the browser. Never include a trace in model context.
