@@ -168,6 +168,44 @@ initial queue time and final validation. The fixed 256-vector upsert stress
 test in the latency matrix remains separate. The two workloads have different
 write rates and cannot substitute for each other.
 
+### Initial search diagnostics
+
+Run these commands separately on an otherwise idle test service.
+
+```sh
+python -m scripts.docker_db diagnose
+python -m scripts.docker_db diagnose --analyze
+```
+
+Each command creates its own randomly named database on the test service.
+The setup account enables pgvector, I/O timing and auto_explain there.
+The application still connects as novel_test. The runner drops the temporary
+database on exit, including after a test failure. Both runs use the indexing
+drill above. The second explicitly analyzes memory, indexvector and
+indexgeneration after loading the synthetic rows. Automatic maintenance
+stays enabled in both runs. Allow extra disk space for temporary files and WAL.
+
+The printed JSONL report contains timings for each request, including the
+eligible-vector existence check (`present`), exact scoring (`nearest`) and
+candidate fetch. Plans for these statements taking at least 5 ms include
+estimated and actual rows per loop, scan types, buffer counters and I/O
+times. SQL, expressions and parameter values are excluded from the report.
+Plan counters include descendants. Use the root for statement totals.
+
+The adjacent `.stats.jsonl` contains settings and samples roughly every
+350 ms. Match each request's `started` Unix time to nearby sample `ts`
+values. Each relations entry contains the table name, live and dead row
+estimates, modifications since analysis, last automatic analysis, last
+automatic vacuum and last manual analysis. The ordinary role may see null
+phase names in a nonempty maintenance array. Use timestamps to confirm
+completed maintenance. Counters can lag and short events can be missed.
+
+Compare the first session with subsequent sessions, including step zero
+separately from warm p95. A PostgreSQL shared-buffer read can be served
+from the OS cache. Compare I/O timings and device counters before concluding
+the disk is saturated. These profiled runs include instrumentation overhead
+and are separate from the release latency measurement.
+
 ### Short storage comparison
 
 For an additional storage and CPU stress check, run

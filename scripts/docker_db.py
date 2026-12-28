@@ -127,13 +127,57 @@ def backup():
     print(f"Verified restore of {archive}")
 
 
+def diagnose(env, analyze):
+    """Enable profiling only for new connections to a throwaway test database."""
+    name = "novel_os_diag_" + secrets.token_hex(8)
+
+    def admin(*args):
+        compose("exec", "-T", "test", *args)
+
+    admin("createdb", "-U", "postgres", "-T", "template0", name)
+    try:
+        settings = {
+            "session_preload_libraries": "auto_explain",
+            "track_io_timing": "on",
+            "auto_explain.log_format": "json",
+            "auto_explain.log_level": "notice",
+            "auto_explain.log_min_duration": "5ms",
+            "auto_explain.log_parameter_max_length": "0",
+            "auto_explain.log_analyze": "on",
+            "auto_explain.log_buffers": "on",
+            "auto_explain.log_timing": "off",
+        }
+        sql = [
+            "CREATE EXTENSION vector",
+            f"REVOKE CONNECT ON DATABASE {name} FROM PUBLIC",
+            f"GRANT CONNECT, CREATE, TEMP ON DATABASE {name} TO novel_test",
+            "GRANT USAGE, CREATE ON SCHEMA public TO novel_test",
+            *(f"ALTER DATABASE {name} SET {key} = '{value}'" for key, value in settings.items()),
+        ]
+        admin("psql", "-X", "-U", "postgres", "-d", name, "-v", "ON_ERROR_STOP=1", "-c", ";".join(sql))
+        for key in ("NOVEL_OS_DATABASE_URL", "NOVEL_OS_TEST_DATABASE_URL"):
+            env[key] = env[key].rsplit("/", 1)[0] + "/" + name
+        report = LOCAL / f"{name}.jsonl"
+        report.touch(exist_ok=False)
+        env.update(NOVEL_OS_INDEXING_REPORT=str(report), NOVEL_OS_DIAGNOSTICS=name,
+                   NOVEL_OS_ANALYZE_FIRST=str(int(analyze)))
+        print(f"Writing synthetic diagnostics to {report}", flush=True)
+        run(sys.executable, "-m", "pytest", "-x", "-v", "-o", "addopts=", "--tb=short",
+            "tests/api/test_retrieval_indexing.py", env=env)
+    finally:
+        admin("dropdb", "-U", "postgres", "--force", name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=[
-        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing",
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing", "diagnose",
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
+    parser.add_argument("--analyze", action="store_true", help="Refresh disposable fixture statistics before search")
     args = parser.parse_args()
+    if args.analyze and args.command != "diagnose":
+        parser.error("--analyze requires diagnose")
     command = args.command
     if args.dimension and command != "latency":
         parser.error("--dimension requires the latency command")
@@ -150,7 +194,9 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command in ("latency", "dimensions", "lexical", "indexing"):
+        if command == "diagnose":
+            diagnose(env, args.analyze)
+        elif command in ("latency", "dimensions", "lexical", "indexing"):
             label = command
             if args.dimension:
                 env["NOVEL_OS_LATENCY_DIMENSION"] = str(args.dimension)

@@ -1,12 +1,15 @@
 """Opt-in Docker drill with a production reuse worker and foreground exact reads."""
 import json
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 
 import pytest
+from retrieval_diagnostics import profile as profile_queries
 from sqlalchemy import text
 from sqlmodel import Session
 from test_hybrid_search import PROFILE, root, search
@@ -23,7 +26,12 @@ pytestmark = pytest.mark.skipif(not os.getenv("NOVEL_OS_INDEXING_REPORT"), reaso
 
 def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     db = engine()
-    assert db.url.database == "novel_os_test" and db.url.host == "127.0.0.1" and db.url.port == 55434
+    diagnostic = os.getenv("NOVEL_OS_DIAGNOSTICS")
+    assert db.url.host == "127.0.0.1" and db.url.port == 55434
+    if diagnostic:
+        assert re.fullmatch(r"novel_os_diag_[0-9a-f]{16}", diagnostic) and db.url.database == diagnostic
+    else:
+        assert db.url.database == "novel_os_test"
     assert isolated_database and isolated_database.startswith("novelos_test_")
     with Session(db) as s:
         assert s.scalar(text("SELECT current_schema()")) == isolated_database and pg_candidates.has_native(s)
@@ -70,7 +78,8 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     monkeypatch.setattr(retrieval, "encode", encode)
     warm = []
     report = Path(os.environ["NOVEL_OS_INDEXING_REPORT"])
-    with report.open("a", encoding="utf8") as out, ThreadPoolExecutor(max_workers=1) as pool:
+    trace = profile_queries(db, report, os.getenv("NOVEL_OS_ANALYZE_FIRST") == "1") if diagnostic else nullcontext()
+    with trace as plans, report.open("a", encoding="utf8") as out, ThreadPoolExecutor(max_workers=1) as pool:
         for run in range(3):
             db.dispose()
             ready.clear()
@@ -100,6 +109,9 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                             vector[step] += 0.001
                             vectors[query] = retrieval.normalized(vector, 1024)
                         phases.clear()
+                        if diagnostic:
+                            plans.clear()
+                            started = time.time()
                         before = time.perf_counter()
                         result = search(client, root(project), query, mode="hybrid", kind="memory")
                         ms = round(1000 * (time.perf_counter() - before), 2)
@@ -110,7 +122,12 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                             assert "nearest" in phases
                         if step:
                             warm.append(ms)
-                        print(json.dumps({"session": run, "step": step, "ms": ms, "sql": phases}), file=out, flush=True)
+                        row = {"session": run, "step": step, "ms": ms, "sql": phases}
+                        if diagnostic:
+                            if "nearest" in phases:
+                                assert any(p["phase"] == "nearest" for p in plans)
+                            row.update(started=started, plans=plans)
+                        print(json.dumps(row), file=out, flush=True)
                 seconds = time.perf_counter() - start
                 sizes = committed[offset:]
                 assert sizes and min(sizes) < max(sizes)

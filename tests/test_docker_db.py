@@ -102,3 +102,37 @@ def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
         assert calls[0]["NOVEL_OS_LLM"] == "fake"
     else:
         assert calls[0]["NOVEL_OS_DOCKER_DRILL"] == "1"
+
+
+def test_profile_database_is_disposable_even_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "LOCAL", tmp_path)
+    (tmp_path / "test_app").write_text("synthetic")
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", "diagnose", "--analyze"])
+    commands = []
+    port = 55433
+
+    def compose(*args, **kwargs):
+        if args[0] == "port":
+            return SimpleNamespace(stdout=f"127.0.0.1:{port}")
+        assert args[:3] == ("exec", "-T", "test")
+        commands.append(args[3:])
+
+    def interrupt(*args, env):
+        name = env["NOVEL_OS_DIAGNOSTICS"]
+        assert name.startswith("novel_os_diag_") and name == commands[0][-1]
+        assert env["NOVEL_OS_ANALYZE_FIRST"] == "1"
+        assert env["NOVEL_OS_TEST_DATABASE_URL"] == env["NOVEL_OS_DATABASE_URL"]
+        assert env["NOVEL_OS_DATABASE_URL"].endswith(":55434/" + name)
+        assert env["NOVEL_OS_LLM"] == "fake" and env["NOVEL_OS_NO_EMBED"] == "1"
+        raise InterruptedError
+
+    monkeypatch.setattr(db, "compose", compose)
+    monkeypatch.setattr(db, "run", interrupt)
+    with pytest.raises(SystemExit, match="Unexpected database endpoint"):
+        db.main()
+    assert not commands
+    port = 55434
+    with pytest.raises(InterruptedError):
+        db.main()
+    assert [cmd[0] for cmd in commands] == ["createdb", "psql", "dropdb"]
+    assert commands[-1][-1] == commands[0][-1]

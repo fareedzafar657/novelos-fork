@@ -109,6 +109,8 @@ def measure_sql():
         compiled = context.compiled
         if compiled is not None and compiled.statement is pg_candidates._NEAREST:
             context.phase = "nearest"
+        elif compiled is not None and compiled.statement is pg_candidates._PRESENT:
+            context.phase = "present"
         elif compiled is not None and any(compiled.statement is statement for statement in (
             pg_candidates._SNAPSHOT, pg_candidates._HAS_REVISIONS, pg_candidates._PROJECT_VIEW, pg_candidates._COUNTS,
         )):
