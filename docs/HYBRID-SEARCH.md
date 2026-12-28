@@ -68,7 +68,7 @@ With the generated pgvector column present, new writes prefer keeping the vector
 
 For short English memory questions about color, material or shape, agent recall and the keyword channel also recognize a small vocabulary of related descriptions. For example, a question about a flag's material can find a silk banner. Both a subject and a property cue must match. Indirect terms have 65% of a literal term's weight. This runs locally after eligibility checks. It adds no library aliases, changes no stored facts and needs no index rebuild. Unrecognized paraphrases still depend on literal matches or a configured encoder.
 
-Each profile ranks its own vectors. Reciprocal rank fusion combines those ranks with lexical and structured ranks using a smoothing constant of 60. A deterministic phrase rerank considers up to 80 candidates. Duplicate normalized text is returned once within the requested item and UTF-8 byte budgets. If embedding is unavailable, hybrid search uses the remaining channels. Vector-only mode never substitutes keyword results.
+Each profile ranks its own vectors. Reciprocal rank fusion combines those ranks with lexical and structured ranks using a smoothing constant of 60. A deterministic phrase rerank considers up to 80 candidates. Hybrid ranking keeps the first result and structured matches in priority order. It moves the best lexical match and each profile's best positive vector match ahead of the other candidates, preserving their relative order. This happens before cutting the shortlist and again after reranking. Tight result and byte limits can still exclude these matches. Duplicate normalized text is returned once within the requested item and UTF-8 byte budgets. If embedding is unavailable, hybrid search uses the remaining channels. Vector-only mode never substitutes keyword results.
 
 The retrieval evaluation suite uses fixed synthetic vectors to check ranking on the same English and Japanese questions. It measures application behavior, not the quality of a commercial or local encoder. Benchmark real models on approved material before selecting a production default. Full scans and live eligibility checks favor correctness on small collections. Large-library latency remains unqualified.
 
@@ -116,8 +116,20 @@ The report resamples answerable families for the paired hybrid minus lexical
 Recall@10 difference. It excludes insufficient and ambiguous cases from rank
 metrics. Check empty results and clarifications separately. A returned hit
 does not establish an answer. Alias queries can use keyword fallback because
-the synthetic library has no embedding rights. Superseded memories remain
-required at earlier chapters even when the current vector index lacks them.
+the synthetic library has no embedding rights. Historical searches require the facts valid at the requested chapter.
+
+A new memory index includes eligible shared memories with nonempty chapter
+intervals, including superseded facts. Indexing still applies access and story
+approval checks. Queries use the inclusive start and exclusive end chapter.
+Without a chapter, only open intervals qualify. A stored vector never grants
+access to the original passage.
+
+To fill historical gaps in an existing index, rebuild the memory index with
+the same profile. Unchanged fingerprints can be reused. Check the provider
+and permissions first since older passages may require additional embedding
+requests. Previous generations remain usable but may show partial coverage
+for earlier chapters. No schema migration is needed.
+
 Once these results inform tuning, use a new independent split to measure
 generalization.
 

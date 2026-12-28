@@ -65,6 +65,24 @@ def test_candidate_ranking_and_visibility(client, large, monkeypatch):
     assert not search(client, url, "Moonstone", perspective="other")["hits"]
 
 
+def test_indexed_history_matches_exhaustive_across_chapters(large):
+    pid, _ = large
+    with Session(engine()) as s:
+        generation = s.exec(select(IndexGeneration)).one()
+        for body, start, end in [("Beacon old", 1, 6), ("Beacon new", 6, None)]:
+            item = Memory(project_id=pid, content=body, kind="fact", valid_from_chapter=start, valid_to_chapter=end)
+            s.add(item)
+            doc = retrieval.Document(item.id, "memory", body, "fact")
+            s.add(IndexVector(project_id=pid, generation_id=generation.id, values=[1, 0, 0],
+                              fingerprint=doc.fingerprint))
+        s.commit()
+    for chapter, expected in [(5, "Beacon old"), (6, "Beacon new"), (None, "Beacon new"), (1, "Beacon old")]:
+        for mode in ("hybrid", "vector"):
+            result = compare(pid, "Beacon", kind="memory", mode=mode, chapter=chapter)
+            assert result["coverage"]["memory"] == "ready"
+            assert [h["text"] for h in result["hits"] if h["text"].startswith("Beacon")] == [expected]
+
+
 def test_private_memory_and_encoder_failure(large, monkeypatch):
     pid, _ = large
     with Session(engine()) as s:

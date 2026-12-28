@@ -226,10 +226,7 @@ def test_accuracy(client, project, isolated_database, monkeypatch):
                 assert result["coverage"]["memory"] == "unavailable"
                 assert result["fallback"] if mode == "hybrid" else not packed
             else:
-                # The current index omits superseded memories. Earlier chapter
-                # cuts still require those facts in the unchanged scoring key.
-                expected = "partial" if any("end" in corpus[k] for k in eligible) else "ready"
-                assert result["coverage"]["memory"] == expected and not result["fallback"]
+                assert result["coverage"]["memory"] == "ready" and not result["fallback"]
         return dict(
             family=case["id"],
             task=case["task"],

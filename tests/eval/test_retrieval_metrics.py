@@ -38,6 +38,25 @@ def test_diagnostics_do_not_change_packing():
     assert row["missing"][0]["stage"] == "packing"
 
 
+def test_hybrid_keeps_both_channel_leaders_through_shortlisting_and_packing():
+    # Each noisy document has two votes, enough to displace both single
+    # channel leaders even before the byte budget is applied.
+    docs = [Document(f"noise-{i:03}", "memory", f"stone record {i}", "fact") for i in range(95)]
+    docs.extend([Document("word", "memory", "stone", "fact"),
+                 Document("meaning", "memory", "岩石", "fact")])
+    scores = {doc.key: 0.1 for doc in docs[:-2]}
+    scores["meaning"] = 0.95
+    q = Query(query="stone", mode="hybrid", limit=3, budget=100)
+    trace = {}
+    hits = rank(docs, q, scores, trace=trace)
+    assert len(trace["fused"]) == 80
+    assert {h["id"] for h in hits} == {"noise-000", "word", "meaning"}
+    assert hits[0]["id"] == "noise-000"  # strongest agreement still wins
+    assert hits == rank(docs[::-1], q, scores)
+    assert all(h["id"] != "word" for h in rank(docs, q.model_copy(update={"mode": "vector"}), scores))
+    assert all(h["id"] != "meaning" for h in rank(docs, q.model_copy(update={"mode": "lexical"}), scores))
+
+
 def test_empty_answers_exclusions_and_disclosures():
     rows = [dict(score([{"gold": 2}], [], {}), ms=4),
             dict(score([], ["private"], {}, ["private"]), ms=2),

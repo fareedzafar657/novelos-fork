@@ -87,7 +87,7 @@ def normalized(raw: list, dimension: int) -> list[float]:
     return [v / length for v in raw]
 
 
-def documents(s: Session, pid: str, q: Query) -> list[Document]:
+def documents(s: Session, pid: str, q: Query, *, for_index: bool = False) -> list[Document]:
     if not s.get(Project, pid):
         raise HTTPException(404, "Unknown book.")
     policy = access.policy(s, pid)
@@ -114,8 +114,13 @@ def documents(s: Session, pid: str, q: Query) -> list[Document]:
         for m in s.exec(memories):
             if m.agent_id and (not q.agent or m.agent_id != q.agent):
                 continue
-            if ((q.chapter is not None and m.valid_from_chapter > q.chapter)
-                    or (m.valid_to_chapter is not None and (q.chapter is None or m.valid_to_chapter <= q.chapter))):
+            # An index spans all nonempty chapter intervals. Search always
+            # selects the current or requested slice before computing scores.
+            if for_index:
+                if m.valid_to_chapter is not None and m.valid_to_chapter <= max(0, m.valid_from_chapter):
+                    continue
+            elif ((q.chapter is not None and m.valid_from_chapter > q.chapter)
+                  or (m.valid_to_chapter is not None and (q.chapter is None or m.valid_to_chapter <= q.chapter))):
                 continue
             item = bound.get(m.id)
             if item and (item["state"] not in ("approved", "partial") or item["decision"] != "approved"
@@ -247,7 +252,19 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
         for n, key in enumerate(keys, 1):
             ranks[key][name] = n
     fused = {k: sum(1 / (60 + pos) for pos in positions.values()) for k, positions in ranks.items()}
-    shortlist = sorted(ranks, key=lambda k: ("structured" not in ranks[k], -fused[k], k))[:80]
+    # With RRF(60), even two weak matches can outrank a channel's best
+    # single-language or cross-language hit. Keep the existing winner and
+    # structured priority, then reserve the channel leaders before both cuts.
+    leaders = {k for k, positions in ranks.items()
+               if q.mode == "hybrid" and (positions.get("lexical") == 1 or positions.get("vector") == 1)}
+
+    def promote(order: list[str]) -> list[str]:
+        if not leaders:
+            return order
+        first = order[0]
+        return sorted(order, key=lambda k: k != first and "structured" not in ranks[k] and k not in leaders)
+
+    shortlist = promote(sorted(ranks, key=lambda k: ("structured" not in ranks[k], -fused[k], k)))[:80]
     # Deterministic rerank on a bounded pool, without sending evidence to a second model.
     def priority(k: str):
         phrase = loc.fold(q.query) in loc.fold(by_id[k].body)
@@ -257,7 +274,7 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
     result = []
     seen = set()
     remaining = q.budget
-    reranked = sorted(shortlist, key=priority)
+    reranked = promote(sorted(shortlist, key=priority))
     if trace is not None:
         # In-process evaluation only. Never include candidate lists in API responses.
         trace.clear()

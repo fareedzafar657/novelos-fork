@@ -27,7 +27,7 @@ def lock(s: Session, pid: str):
 def corpus(s: Session, pid: str, profile: ret.Profile) -> dict[str, str]:
     access.legacy_only(s, pid)
     query = ret.Query(query="index", kind=profile.kind)
-    return {d.fingerprint: d.body for d in ret.documents(s, pid, query) if d.embed}
+    return {d.fingerprint: d.body for d in ret.documents(s, pid, query, for_index=True) if d.embed}
 
 
 def generations(s: Session, pid: str) -> list[IndexGeneration]:

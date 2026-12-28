@@ -12,7 +12,7 @@ from test_universe_membership import change
 from scripts.eval.suites.retrieval import CASES, MODES, TEXTS, fixture_vector
 from server import jobs, llm
 from server.db import engine
-from server.models import Connection, IndexVector, Run
+from server.models import Agent, Connection, IndexVector, Memory, Run
 from server.recovery import recover_interrupted
 from server.services import index_jobs, retrieval
 
@@ -83,6 +83,37 @@ def test_compare_and_incremental(client, indexed):
     client.delete(url + "/memory/" + new["id"]).raise_for_status()
     command(client, url, old["id"], "rollback")
     assert all(h["id"] != new["id"] for h in search(client, url, "courier")["hits"])
+
+
+def test_refresh_history_and_chapter_isolation(client, project, indexed):
+    url, tick = indexed
+    pid = project["id"]
+    add(client, url, "courier modern", chapter=6)
+    old = build(client, url)
+    tick()
+    with Session(engine()) as s:
+        agent = Agent(project_id=pid, role="scribe", name="Private")
+        s.add(agent)
+        s.flush()
+        for label, start, owner in [("legacy", 1, None), ("empty", 6, None), ("private", 1, agent.id)]:
+            s.add(Memory(project_id=pid, kind="fact", content="courier " + label, agent_id=owner,
+                         chapter=start, valid_from_chapter=start, valid_to_chapter=6))
+        s.commit()
+
+    def lookup(chapter):
+        return search(client, url, "courier", mode="vector", kind="memory", chapter=chapter)
+
+    assert lookup(5)["coverage"]["memory"] == "partial"
+    assert build(client, url)["total"] == 5
+    tick()
+    assert status(client, url)[0]["reused"] == 4
+    for chapter, expected in [(1, "legacy"), (5, "legacy"), (6, "modern"), (None, "modern"), (5, "legacy")]:
+        result = lookup(chapter)
+        assert result["coverage"]["memory"] == "ready"
+        assert [h["text"] for h in result["hits"] if h["text"] not in TEXTS] == ["courier " + expected]
+    command(client, url, old["id"], "rollback")
+    assert lookup(5)["coverage"]["memory"] == "partial"
+    assert "modern" not in str(lookup(5)["hits"])
 
 
 def test_restart_pause_cancel_validation_and_revocation(client, indexed, monkeypatch):
