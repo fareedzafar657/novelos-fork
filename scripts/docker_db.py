@@ -139,6 +139,8 @@ def diagnose(env, analyze):
         settings = {
             "session_preload_libraries": "auto_explain",
             "track_io_timing": "on",
+            "track_wal_io_timing": "on",
+            "auto_explain.log_wal": "on",
             "auto_explain.log_format": "json",
             "auto_explain.log_level": "notice",
             "auto_explain.log_min_duration": "5ms",

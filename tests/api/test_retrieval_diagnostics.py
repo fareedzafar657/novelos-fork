@@ -5,6 +5,7 @@ import pytest
 from retrieval_contention import BatchGate, ScanPause, parse_counters
 from retrieval_diagnostics import plan_record
 
+from scripts.retrieval_wal import scan_waits, summarize
 from server.services import pg_candidates
 
 
@@ -52,17 +53,50 @@ def test_worker_parks_until_resumed():
 def test_plan_keeps_execution_counters_without_text_or_predicates():
     plan = {
         "Query Text": "WITH grouped AS (SELECT * FROM indexvector WHERE id='sensitive')",
-        "Plan": {"Node Type": "Limit", "Plans": [
+        "Plan": {"Node Type": "Limit", "WAL Bytes": 17, "Plans": [
             {"Node Type": "Seq Scan", "Filter": "sensitive", "Actual Rows": 123, "Shared Read Blocks": 44},
         ]},
     }
     entry = plan_record("duration: 20.100 ms  plan:\n" + json.dumps(plan))
     assert entry["phase"] == "nearest" and entry["ms"] == 20.1
     assert entry["plan"]["Plans"][0]["Shared Read Blocks"] == 44
+    assert entry["plan"]["WAL Bytes"] == 17
     assert "sensitive" not in json.dumps(entry)
     assert plan_record("other notice") is None
     plan["Query Text"] = "DELETE FROM indexvector"
     assert plan_record("duration: 40 ms  plan:\n" + json.dumps(plan)) is None
+
+
+def test_wal_waits_separate_search_workers_and_other_sessions():
+    plan = {"pid": 11, "end": 8, "ms": 500}
+    active = [[11, None, "LWLock", "WALWrite"], [12, 11, "IO", "WALWrite"],
+              [13, None, "IO", "WALSync"], [14, None, None, None], [15, 13, "IO", "DataFileRead"]]
+    rows = [{"ts": t, "activity": active} for t in (7.49, 7.8, 8.01)]
+    rows.append({"ts": 7.9, "activity": [[11, None, "IO", "DataFileWrite"]]})
+    assert scan_waits(plan, rows) == {"samples": 2, "search_data_io": {"DataFileWrite": 1}, "wal_waits": {
+        "search/LWLock/WALWrite": 1, "parallel/IO/WALWrite": 1, "other/IO/WALSync": 1,
+    }}
+    assert scan_waits(plan, []) == {"samples": 0, "wal_waits": {}, "search_data_io": {}}
+
+
+def test_wal_report_keeps_cluster_totals_separate_and_rejects_reset():
+    stats = [{"settings": {"wal_io": "on"}},
+             {"ts": 1, "wal": {"reset": "same", "bytes": 11}, "activity": None},
+             {"ts": 2, "wal": {"reset": "same", "bytes": 42}, "activity": None}]
+    records = [{"session": 0, "started": 1, "ms": 1200, "pair": 7, "policy": "paused", "plans": [
+        {"phase": "nearest", "pid": 1, "end": 2, "ms": 900, "plan": {"WAL Bytes": 0}},
+    ]}]
+    result = summarize(records, stats)
+    assert result["test_cluster_delta"] == {"bytes": 31}
+    assert result["scans"][0]["plan_wal_bytes"] == 0
+    assert result["scans"][0]["pair"] == 7 and result["scans"][0]["policy"] == "paused"
+    with pytest.raises(ValueError, match="overlap"):
+        summarize(records, [stats[0], stats[1], {**stats[-1], "ts": 3}])
+    with pytest.raises(ValueError, match="Missing plan"):
+        summarize([{**records[0], "plans": [{"phase": "nearest"}]}], stats)
+    stats[-1]["wal"]["reset"] = "new"
+    with pytest.raises(ValueError, match="reset"):
+        summarize(records, stats)
 
 
 def test_coverage_probe_timing_is_classified():

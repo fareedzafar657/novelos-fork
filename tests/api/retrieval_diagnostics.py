@@ -13,6 +13,7 @@ _FIELDS = {
     "Shared Hit Blocks", "Shared Read Blocks", "Shared Written Blocks", "Shared Dirtied Blocks",
     "Temp Read Blocks", "Temp Written Blocks", "I/O Read Time", "I/O Write Time",
     "Temp I/O Read Time", "Temp I/O Write Time", "Workers Launched", "Peak Memory Usage",
+    "WAL Records", "WAL FPI", "WAL Bytes",
 }
 
 
@@ -48,8 +49,14 @@ _SAMPLE = text("""
                AND relname IN ('memory','indexvector')) AS relations,
            (SELECT json_agg(phase) FROM pg_stat_progress_vacuum WHERE datname = current_database()) AS vacuum,
            (SELECT json_agg(phase) FROM pg_stat_progress_analyze WHERE datname = current_database()) AS analyze,
-           (SELECT json_agg(wait_event) FROM pg_stat_activity WHERE datname = current_database()
-                AND state = 'active' AND pid <> pg_backend_pid()) AS waits
+           (SELECT json_agg(json_build_array(pid, leader_pid, wait_event_type, wait_event))
+              FROM pg_stat_activity WHERE datname = current_database()
+                AND state = 'active' AND pid <> pg_backend_pid()) AS activity,
+           (SELECT json_build_object('bytes', wal_bytes, 'fpi', wal_fpi, 'full', wal_buffers_full,
+                    'writes', wal_write, 'syncs', wal_sync, 'write_ms', wal_write_time,
+                    'sync_ms', wal_sync_time, 'reset', stats_reset) FROM pg_stat_wal) AS wal,
+           (SELECT json_build_array(checkpoints_timed, checkpoints_req, buffers_checkpoint,
+                    buffers_backend, buffers_backend_fsync, stats_reset) FROM pg_stat_bgwriter) AS checkpoints
       FROM pg_stat_database WHERE datname = current_database()
 """)
 
@@ -66,7 +73,7 @@ def profile(db, report, analyze):
             try:
                 entry = plan_record(diag.message_primary)
                 if entry:
-                    plans.append({"end": time.time(), **entry})
+                    plans.append({"end": time.time(), "pid": conn.info.backend_pid, **entry})
             except (ValueError, TypeError, KeyError, IndexError):
                 errors.append("Invalid plan notice")
         conn.add_notice_handler(notice)
@@ -77,15 +84,19 @@ def profile(db, report, analyze):
         ) as out:
             settings = conn.execute(text("""
                 SELECT current_setting('block_size') AS block_size, current_setting('shared_buffers') AS buffers,
+                       current_setting('track_wal_io_timing') AS wal_io,
+                       current_setting('synchronous_commit') AS synchronous_commit,
+                       current_setting('fsync') AS fsync,
                        current_setting('track_io_timing') AS io, current_setting('autovacuum') AS autovacuum,
                        current_setting('auto_explain.log_min_duration') AS threshold
             """)).mappings().one()
-            assert settings["io"] == "on" and settings["threshold"] == "5ms"
+            assert settings["io"] == settings["wal_io"] == "on" and settings["threshold"] == "5ms"
             print(json.dumps({"settings": dict(settings), "analyze_first": analyze}), file=out)
             while True:
                 sample = dict(conn.execute(_SAMPLE).mappings().one())
+                sample["waits"] = [row[3] for row in sample["activity"] or []] or None
                 print(json.dumps({"ts": time.time(), **sample}, default=str), file=out, flush=True)
-                if stop.wait(0.35):
+                if stop.wait(0.10):
                     break
 
     with ThreadPoolExecutor(max_workers=1) as pool:

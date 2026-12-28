@@ -228,12 +228,32 @@ times. SQL, expressions and parameter values are excluded from the report.
 Plan counters include descendants. Use the root for statement totals.
 
 The adjacent `.stats.jsonl` contains settings and samples roughly every
-350 ms. Match each request's `started` Unix time to nearby sample `ts`
+100 ms. Match each request's `started` Unix time to nearby sample `ts`
 values. Each relations entry contains the table name, live and dead row
 estimates, modifications since analysis, last automatic analysis, last
 automatic vacuum and last manual analysis. The ordinary role may see null
 phase names in a nonempty maintenance array. Use timestamps to confirm
 completed maintenance. Counters can lag and short events can be missed.
+
+After a successful diagnostic, run `python -m scripts.retrieval_wal <report.jsonl>`
+with the printed report path. This offline command reads the matching stats file.
+It estimates each exact scan's interval from plan duration and notice arrival,
+then matches sampled PostgreSQL process IDs against the plan backend and its
+parallel workers. Each activity tuple contains PID, parallel leader PID, wait
+type and wait event. Counts are observations per process, not elapsed time.
+An empty sample set cannot rule out brief waits.
+
+For example, `search/LWLock/WALWrite` means the search waited for the WAL
+write lock. `other/IO/WALSync` records a different backend waiting for a sync.
+Overlap cannot identify the lock holder. Compare the plan's WAL bytes with
+these samples. A scan can generate zero WAL and still wait for a flush.
+Use the plan's read and write milliseconds and the leader's sampled
+`search_data_io` events to identify concurrent data-page I/O.
+The WAL counters and PostgreSQL 16 checkpoint counters are cumulative across
+the Docker test cluster. Timing is enabled only for the disposable database.
+The checkpoint array lists timed and requested checkpoints, checkpoint buffers,
+backend buffers, backend fsync calls and the reset timestamp. Keep the service
+otherwise idle. These diagnostics leave fsync and commit durability unchanged.
 
 Compare the first session with subsequent sessions, including step zero
 separately from warm p95. A PostgreSQL shared-buffer read can be served
