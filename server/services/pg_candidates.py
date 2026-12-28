@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from sqlalchemy import text
 from sqlmodel import Session
 
+from . import index_pacing
 from .memory_terms import candidate_terms
 
 # SQL fragments below are constants. All identifiers from the caller and all
@@ -217,7 +218,8 @@ class Scope:
             # Stream groups after sorting instead of keeping one live array per fingerprint.
             s.execute(text("SET LOCAL enable_hashagg = off"))
             s.execute(text("SET LOCAL work_mem = '24MB'"))
-            rows = s.execute(_NEAREST if has_native(s) else _JSON_NEAREST, params).all()
+            with index_pacing.scanning():
+                rows = s.execute(_NEAREST if has_native(s) else _JSON_NEAREST, params).all()
             read.rollback()
         partial = bool(rows and rows[0].fingerprint is None)
         if partial:

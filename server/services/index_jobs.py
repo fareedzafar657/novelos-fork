@@ -2,16 +2,18 @@
 
 import math
 import time
+from contextlib import nullcontext
+from itertools import groupby
 
 from fastapi import HTTPException
-from sqlalchemy import delete, update
+from sqlalchemy import delete, text, update
 from sqlmodel import Session, col, select
 
 from .. import jobs
 from ..db import engine
 from ..models import IndexGeneration, IndexVector, Project, Run
 from ..models.base import new_id
-from . import access
+from . import access, index_pacing
 from . import retrieval as ret
 
 
@@ -33,9 +35,39 @@ def generations(s: Session, pid: str) -> list[IndexGeneration]:
                        .order_by(col(IndexGeneration.created_at).desc())))
 
 
-def vectors(s: Session, g: IndexGeneration) -> dict:
-    return {r.fingerprint: r.values for r in s.exec(select(IndexVector).where(
-        IndexVector.project_id == g.project_id, IndexVector.generation_id == g.id))}
+def fingerprints(s: Session, g: IndexGeneration) -> set[str]:
+    return set(s.exec(select(IndexVector.fingerprint).where(
+        IndexVector.project_id == g.project_id, IndexVector.generation_id == g.id)))
+
+
+def copy_batch(s: Session, g: IndexGeneration, source: str, batch: list[str]):
+    """Reuse only requested fingerprints from the same project and profile."""
+    pid = g.project_id
+    active = ret.active(s, pid, g.kind)
+    if not active or active.id != source or active.profile != g.profile:
+        raise ValueError("Source index changed.")
+    if s.get_bind().dialect.name == "postgresql":
+        # One statement and one transition trigger per batch. Leave wide JSON
+        # in PostgreSQL and let the generated native projection follow it.
+        rows = s.execute(text("""
+            INSERT INTO indexvector (id, project_id, generation_id, fingerprint, "values")
+            SELECT b.id, v.project_id, :target, v.fingerprint, v."values"
+              FROM unnest(CAST(:ids AS varchar[]), CAST(:keys AS varchar[])) AS b(id, fingerprint)
+              JOIN indexvector v ON v.fingerprint = b.fingerprint
+             WHERE v.project_id = :pid AND v.generation_id = :source
+            RETURNING fingerprint
+        """), {"ids": [new_id() for _ in batch], "keys": batch,
+               "pid": pid, "source": source, "target": g.id})
+        copied = set(rows.scalars())
+    else:
+        copied = set()
+        for key, vector in s.exec(select(IndexVector.fingerprint, IndexVector.values).where(
+                IndexVector.project_id == pid, IndexVector.generation_id == source,
+                col(IndexVector.fingerprint).in_(batch))):
+            s.add(IndexVector(project_id=pid, generation_id=g.id, fingerprint=key, values=vector))
+            copied.add(key)
+    if copied != set(batch):
+        raise ValueError("Incomplete reuse batch.")
 
 
 def describe(g: IndexGeneration) -> dict:
@@ -98,7 +130,7 @@ def control(s: Session, pid: str, key: str, action: str) -> dict:
         # A previous generation may cover a different corpus. Check its own
         # snapshot here. Search still filters it against current permissions.
         try:
-            indexed = vectors(s, g)
+            indexed = fingerprints(s, g)
             if len(indexed) != g.progress["total"]:
                 raise ValueError("Incomplete snapshot.")
             validate_vectors(s, g, indexed, ret.Profile(**g.profile))
@@ -128,23 +160,89 @@ def current(s: Session, pid: str, key: str, token: str) -> IndexGeneration | Non
 
 
 def validate(s: Session, g: IndexGeneration, expected: set[str], profile: ret.Profile):
-    indexed = vectors(s, g)
-    if not expected or set(indexed) != expected or set(corpus(s, g.project_id, profile)) != expected:
+    indexed = fingerprints(s, g)
+    if not expected or indexed != expected or set(corpus(s, g.project_id, profile)) != expected:
         raise ValueError("Corpus changed.")
     validate_vectors(s, g, indexed, profile)
 
 
-def validate_vectors(s: Session, g: IndexGeneration, indexed: dict, profile: ret.Profile):
+def validate_vectors(s: Session, g: IndexGeneration, indexed: set[str], profile: ret.Profile):
     if not indexed or profile.kind != g.kind:
         raise ValueError("Invalid index profile.")
-    for vector in indexed.values():
+    # Validate all persisted values, without materializing an entire generation
+    # of Python floats or holding two additional copies during a refresh.
+    first = min(indexed)
+    sample = None
+    remaining = indexed.copy()
+    query = select(IndexVector.fingerprint, IndexVector.values).where(
+        IndexVector.project_id == g.project_id, IndexVector.generation_id == g.id
+    ).execution_options(yield_per=64)
+    for key, vector in s.exec(query):
+        remaining.remove(key)
+        if key == first:
+            sample = vector
         ret.normalized(vector, profile.dimension)
         if not math.isclose(math.hypot(*vector), 1.0, abs_tol=1e-6):
             raise ValueError("Stored vector is not normalized.")
-    first = min(indexed)
-    similarity = ret.exact(s, g, {first}, indexed[first]).get(first, 0)
+    if remaining or sample is None:
+        raise ValueError("Incomplete index.")
+    similarity = ret.exact(s, g, {first}, sample).get(first, 0)
     if not math.isfinite(similarity) or similarity < 0.999:
         raise ValueError("Exact lookup failed.")
+
+
+def staging_batches(expected: set[str], existing: set[str], reuse: set[str], dimension: int):
+    missing = expected - existing
+    for action, keys in (("delete", existing - expected), ("copy", missing & reuse), ("encode", missing - reuse)):
+        pending = sorted(keys)
+        offset = 0
+        while offset < len(pending):
+            limit, delay = index_pacing.limits(dimension)
+            size = 1 if action == "encode" else limit
+            yield action, pending[offset:offset + size], delay
+            offset += size
+
+
+def stage_batch(bind, pid: str, key: str, token: str, run_id: str, profile: ret.Profile,
+                source: str, action: str, batch: list[str], done: int, total: int) -> int | None:
+    """Commit rows and their checkpoint together, or stop on a stale build token."""
+    jobs.check(run_id)
+    elapsed = 0.0
+    vector = None
+    if action == "encode":
+        # Keep each provider result durable before the next call.
+        started = time.monotonic()
+        with Session(engine()) as s:
+            if not current(s, pid, key, token):
+                return None
+            value = corpus(s, pid, profile)[batch[0]]
+            vector = ret.encode(s, pid, profile, value, background=True)
+        elapsed = time.monotonic() - started
+    with Session(bind) as s:
+        lock(s, pid)
+        index_pacing.writer(s)
+        g = current(s, pid, key, token)
+        if not g:
+            return None
+        jobs.check(run_id)
+        if action == "copy":
+            copy_batch(s, g, source, batch)
+        elif action == "encode":
+            if vector is None:
+                raise ValueError("Missing encoder output.")
+            s.add(IndexVector(project_id=pid, generation_id=key, fingerprint=batch[0], values=vector))
+        else:
+            s.execute(delete(IndexVector).where(col(IndexVector.generation_id) == key,
+                      col(IndexVector.fingerprint).in_(batch)))
+        if action != "delete":
+            done += len(batch)
+        p = g.progress
+        g.progress = {**p, "done": done, "total": total,
+                      "reused": p["reused"] + (len(batch) if action == "copy" else 0),
+                      "calls": p["calls"] + int(action == "encode"), "seconds": p["seconds"] + elapsed}
+        jobs.check(run_id)
+        s.commit()
+    return done
 
 
 def work(pid: str, key: str, token: str):
@@ -156,42 +254,29 @@ def work(pid: str, key: str, token: str):
                     return {"status": "stopped"}
                 profile = ret.Profile(**g.profile)
                 expected = set(corpus(s, pid, profile))
-                existing = vectors(s, g)
+                existing = fingerprints(s, g)
                 old = ret.active(s, pid, g.kind)
-                reuse = vectors(s, old) if old and old.profile == g.profile else {}
-                obsolete = existing.keys() - expected
-                if obsolete:
-                    for batch in ret.fingerprint_batches(s, obsolete):
-                        s.execute(delete(IndexVector).where(col(IndexVector.generation_id) == key,
-                                  col(IndexVector.fingerprint).in_(batch)))
-                    s.commit()
-            for fingerprint in sorted(expected - existing.keys()):
-                jobs.check(run_id)
-                started = time.monotonic()
-                hit = fingerprint in reuse
-                with Session(engine()) as s:
-                    if not current(s, pid, key, token):
-                        return {"status": "stopped"}
-                    if hit:
-                        vector = reuse[fingerprint]
-                    else:
-                        value = corpus(s, pid, profile)[fingerprint]
-                        vector = ret.encode(s, pid, profile, value, background=True)
-                with Session(engine()) as s:
-                    lock(s, pid)
-                    g = current(s, pid, key, token)
-                    if not g:
-                        return {"status": "stopped"}
-                    jobs.check(run_id)
-                    # This row stays private to staging. Revalidate the complete scope before activation.
-                    s.add(IndexVector(project_id=pid, generation_id=key, fingerprint=fingerprint, values=vector))
-                    existing[fingerprint] = vector
-                    p = g.progress
-                    g.progress = {**p, "done": len(existing.keys() & expected), "total": len(expected),
-                                  "reused": p["reused"] + int(hit), "calls": p["calls"] + int(not hit),
-                                  "seconds": p["seconds"] + (0 if hit else time.monotonic() - started)}
-                    s.commit()
-                time.sleep(0.025)
+                source = ""
+                reuse: set[str] = set()
+                if old and old.profile == g.profile:
+                    source = old.id
+                    reuse = fingerprints(s, old)
+            done = len(existing & expected)
+            db = engine()
+            batches = staging_batches(expected, existing, reuse, profile.dimension)
+            for encoding, phase in groupby(batches, key=lambda item: item[0] == "encode"):
+                # Reuse one PostgreSQL connection across copy/delete batches so
+                # staging does not rotate foreground connection-local caches.
+                # Commit each batch independently and return the connection
+                # before the first provider call, even on early exit or failure.
+                pin = not encoding and db.dialect.name == "postgresql"
+                with db.connect() if pin else nullcontext(db) as bind:
+                    for action, batch, delay in phase:
+                        done = stage_batch(bind, pid, key, token, run_id, profile, source, action,
+                                           batch, done, len(expected))
+                        if done is None:
+                            return {"status": "stopped"}
+                        time.sleep(delay)
             with Session(engine()) as s:
                 lock(s, pid)
                 g = current(s, pid, key, token)

@@ -1,0 +1,125 @@
+"""Opt-in Docker drill with a production reuse worker and foreground exact reads."""
+import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+
+import pytest
+from sqlalchemy import text
+from sqlmodel import Session
+from test_hybrid_search import PROFILE, root, search
+from test_retrieval_latency import dense_fixture, measure_sql
+from test_retrieval_scale import seed
+
+from scripts.retrieval_latency import p95
+from server.db import engine
+from server.models import IndexGeneration
+from server.services import index_jobs, pg_candidates, retrieval
+
+pytestmark = pytest.mark.skipif(not os.getenv("NOVEL_OS_INDEXING_REPORT"), reason="explicit Docker indexing drill")
+
+
+def test_indexing_under_search(client, project, isolated_database, monkeypatch):
+    db = engine()
+    assert db.url.database == "novel_os_test" and db.url.host == "127.0.0.1" and db.url.port == 55434
+    assert isolated_database and isolated_database.startswith("novelos_test_")
+    with Session(db) as s:
+        assert s.scalar(text("SELECT current_schema()")) == isolated_database and pg_candidates.has_native(s)
+    pid = project["id"]
+    other = client.post("/api/projects", json={"title": "Refresh"}).json()["id"]
+    profile = {**PROFILE, "dimension": 1024}
+    parts, vectors, _ = dense_fixture(100000, 1024)
+    seed(pid, 100000, profile=profile, dense_parts=parts)
+    # The synthetic seed uses the corresponding memory ID for each unique vector.
+    with Session(db) as s:
+        source = IndexGeneration(project_id=other, kind="memory", profile=profile, status="active")
+        s.add(source)
+        s.flush()
+        s.execute(text("""
+            WITH copied AS (
+                INSERT INTO indexvector (id, project_id, generation_id, fingerprint, "values")
+                SELECT 'copy-' || id, :other, :gid, fingerprint, "values"
+                FROM indexvector WHERE project_id = :pid ORDER BY id LIMIT 20000 RETURNING id
+            )
+            INSERT INTO memory (id, project_id, kind, content, source, importance, pinned,
+                                created_at, recall_count, valid_from_chapter)
+            SELECT c.id, :other, 'fact', m.content, 'author', 0.5, false, now(), 0, 0
+              FROM copied c JOIN memory m ON m.id = substr(c.id, 6) AND m.project_id = :pid
+        """), {"other": other, "gid": source.id, "pid": pid})
+        s.commit()
+
+    def encode(s, book, profile, query, *, background):
+        assert not background and book == pid
+        return vectors[query].copy()
+
+    batches = index_jobs.staging_batches
+    ready = Event()
+    committed = []
+
+    def observe(*args):
+        for action, batch, delay in batches(*args):
+            assert action == "copy"
+            yield action, batch, delay
+            # The worker resumes this iterator only after commit and yield.
+            committed.append(len(batch))
+            ready.set()
+
+    monkeypatch.setattr(index_jobs, "staging_batches", observe)
+    monkeypatch.setattr(retrieval, "encode", encode)
+    warm = []
+    report = Path(os.environ["NOVEL_OS_INDEXING_REPORT"])
+    with report.open("a", encoding="utf8") as out, ThreadPoolExecutor(max_workers=1) as pool:
+        for run in range(3):
+            db.dispose()
+            ready.clear()
+            committed.clear()
+            with Session(db) as s:
+                generation = IndexGeneration(project_id=other, kind="memory", profile=profile, progress={
+                    "token": "drill", "total": 20000, "done": 0, "reused": 0, "calls": 0, "seconds": 0,
+                })
+                s.add(generation)
+                s.flush()
+                key = generation.id
+                s.commit()
+            worker = pool.submit(index_jobs.work(other, key, "drill"), "drill")
+            try:
+                assert ready.wait(60)
+                offset = len(committed)
+                start = time.perf_counter()
+                with measure_sql() as phases:
+                    for step in range(35):
+                        query = ("Moonstone", "lighthouse")[((step + 1) // 2) % 2]
+                        # Both threads borrow pooled connections. Alternating
+                        # only two vectors could hit an older connection's
+                        # shortlist even on a changed query. Give each pair
+                        # its own normalized vector and repeat it unchanged.
+                        if step % 2:
+                            vector = vectors[query].copy()
+                            vector[step] += 0.001
+                            vectors[query] = retrieval.normalized(vector, 1024)
+                        phases.clear()
+                        before = time.perf_counter()
+                        result = search(client, root(project), query, mode="hybrid", kind="memory")
+                        ms = round(1000 * (time.perf_counter() - before), 2)
+                        assert result["hits"][0]["text"] == "Moonstone lighthouse"
+                        assert result["coverage"]["memory"] == "ready" and not result["fallback"]
+                        assert not worker.done()
+                        if step % 2:
+                            assert "nearest" in phases
+                        if step:
+                            warm.append(ms)
+                        print(json.dumps({"session": run, "step": step, "ms": ms, "sql": phases}), file=out, flush=True)
+                seconds = time.perf_counter() - start
+                sizes = committed[offset:]
+                assert sizes and min(sizes) < max(sizes)
+                print(json.dumps({"session": run, "rows": sum(sizes), "batches": len(sizes), "seconds": seconds,
+                                      "rows_per_second": sum(sizes) / seconds, "sizes": sorted(set(sizes))}), file=out)
+            finally:
+                with Session(db) as s:
+                    state = index_jobs.control(s, other, key, "cancel")
+                    assert state["status"] == "cancelled"
+                assert worker.result()["status"] == "stopped"
+        assert len(warm) == 102
+        print(json.dumps({"warm": len(warm), "p95_ms": p95(warm)}), file=out)

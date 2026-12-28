@@ -130,7 +130,7 @@ def backup():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=[
-        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical",
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing",
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
     args = parser.parse_args()
@@ -150,7 +150,7 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command in ("latency", "dimensions", "lexical"):
+        if command in ("latency", "dimensions", "lexical", "indexing"):
             label = command
             if args.dimension:
                 env["NOVEL_OS_LATENCY_DIMENSION"] = str(args.dimension)

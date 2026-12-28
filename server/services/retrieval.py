@@ -14,7 +14,7 @@ from sqlmodel import Session, col, select
 
 from .. import llm
 from ..models import Connection, IndexGeneration, IndexVector, Memory, Project, SourceReceipt
-from . import access, pg_candidates
+from . import access, index_pacing, pg_candidates
 from . import localization as loc
 from . import release_review as rr
 from . import story_evidence as story
@@ -207,11 +207,12 @@ def exact(s: Session, generation: IndexGeneration, fingerprints: set[str], vecto
         """
         if not pg_candidates.has_native(s):
             statement = statement.replace("embedding AS v", '"values"::text::public.vector AS v')
-        result = s.execute(text(statement), {
-            "pid": generation.project_id, "gid": generation.id,
-            "allowed": sorted(fingerprints), "query": json.dumps(vector),
-        })
-        return {key: float(score) for key, score in result}
+        with index_pacing.scanning():
+            result = s.execute(text(statement), {
+                "pid": generation.project_id, "gid": generation.id,
+                "allowed": sorted(fingerprints), "query": json.dumps(vector),
+            })
+            return {key: float(score) for key, score in result}
     rows = (row for batch in fingerprint_batches(s, fingerprints)
             for row in s.exec(select(IndexVector).where(IndexVector.project_id == generation.project_id,
                               IndexVector.generation_id == generation.id, col(IndexVector.fingerprint).in_(batch))))

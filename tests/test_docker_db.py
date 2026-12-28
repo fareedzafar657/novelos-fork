@@ -79,7 +79,7 @@ def test_interrupted_dump_preserves_previous_archive(tmp_path, monkeypatch):
     assert good.read_bytes() == b"complete"
 
 
-@pytest.mark.parametrize("command", ["drill", "latency", "dimensions", "lexical", "latency --dimension 768"])
+@pytest.mark.parametrize("command", ["drill", "latency", "dimensions", "lexical", "indexing", "latency --dimension 768"])
 def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
     monkeypatch.setattr(db, "LOCAL", tmp_path)
     (tmp_path / "test_app").write_text("synthetic")

@@ -151,6 +151,23 @@ conditions with no observed warm write overlap. The relation size is
 measured after seeding, before the background writer starts. Compare
 widths separately and keep first requests out of the warm p95.
 
+### Search during an index refresh
+
+Run `python -m scripts.docker_db indexing` separately. The drill uses the
+test service and synthetic 1,024-dimensional vectors. It searches 100,000
+passages while the application worker copies matching fingerprints into
+an unpublished generation in another book. Each of three sessions starts a
+fresh worker, measures 35 searches and cancels the staging work afterward.
+The ignored `.novelos-db/indexing-*.jsonl` report records search timings,
+observed batch sizes and rows per second during each search window, plus
+p95 across the 102 warm requests. A batch counts after its post-commit delay.
+Require a successful exit and the final summary before using these results.
+
+This measures reuse during foreground activity. It excludes provider calls,
+initial queue time and final validation. The fixed 256-vector upsert stress
+test in the latency matrix remains separate. The two workloads have different
+write rates and cannot substitute for each other.
+
 ### Short storage comparison
 
 For an additional storage and CPU stress check, run
