@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./startup";
 
 test("build a structure, review a pending value, rename and roll back", async ({ request, page }) => {
   const response = await request.post("/api/universes", { data: { format_version: 1, name: "Harbor" } });

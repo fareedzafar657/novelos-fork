@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./startup";
 import { createBook, getChapter } from "./helpers";
 
 test("Director reviews alternate outlines and keeps accepted beats across reloads", async ({ request, page }) => {

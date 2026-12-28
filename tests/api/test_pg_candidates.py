@@ -167,7 +167,10 @@ def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
     monkeypatch.setattr(retrieval, "encode", encode)
     monkeypatch.setattr(Session, "execute", count)
     q = retrieval.Query(query="Moonstone", kind="memory")
-    with Session(engine()) as s:
+    # Pin the connection across transactions. Unrelated Docker test schemas
+    # share the PostgreSQL snapshot counter, so freeze only the reuse phase.
+    with engine().connect() as connection, Session(connection) as s:
+        s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
         first = retrieval.search(s, pid, q)
         assert first["coverage"]["memory"] == "ready"
         assert retrieval.search(s, pid, q) == first
@@ -182,6 +185,7 @@ def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
         assert len(calls) == 3
         vector[:] = [1.0, 0.0, 0.0]
         assert retrieval.search(s, pid, q) == first
+        s.rollback()  # resume READ COMMITTED for the external edit
         # A separate committed vector edit leaves every memory version intact.
         with Session(engine()) as writer:
             writer.execute(text("""DELETE FROM indexvector WHERE project_id=:pid
@@ -196,26 +200,57 @@ def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
         assert len(calls) == 6
 
 
+def test_commit_during_lookup_returns_verified_hits_without_caching(large, monkeypatch):
+    pid, _ = large
+    original = pg_candidates.Scope.unchanged
+    checks = []
+
+    def interrupt(scope, session):
+        assert scope.recent and scope.recent.matches
+        with Session(engine()) as other:
+            other.execute(text("SELECT pg_current_xact_id()"))
+            other.commit()
+        assert pg_candidates._view(session, scope.params) != scope.recent.view
+        checks.append(True)
+        return original(scope, session)
+
+    monkeypatch.setattr(pg_candidates.Scope, "unchanged", interrupt)
+    with Session(engine()) as s:
+        info = s.connection().info
+        info.pop(pg_candidates._SLOT, None)
+        result = retrieval.search(s, pid, retrieval.Query(query="Moonstone", kind="memory"))
+        assert checks == [True]
+        assert pg_candidates._SLOT not in info
+        assert result["hits"][0]["text"] == "Moonstone lighthouse"
+        assert result["coverage"]["memory"] == "ready" and not result["fallback"]
+
+
 def test_shortlist_expiry_generation_and_edit_during_warm_lookup(large, monkeypatch):
     pid, _ = large
     q = retrieval.Query(query="Moonstone", kind="memory")
-    with Session(engine()) as s:
+    with engine().connect() as connection, Session(connection) as s:
+        s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
         assert retrieval.search(s, pid, q)["hits"]
         info = s.connection().info
         entry = info[pg_candidates._SLOT]
         scope = pg_candidates.scope(s, pid, "", None)
         assert scope.recent is entry
         assert scope.nearest(s, "different-generation", [1.0, 0.0, 0.0]) == ({}, "awaiting refresh")
+        info[pg_candidates._SLOT] = replace(entry, expires=0)
+        assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
+        assert retrieval.search(s, pid, q)["hits"]
+        assert info[pg_candidates._SLOT].matches
+        s.rollback()
         # A committed transaction outside this scope conservatively invalidates
         # the shortlist even when no memory or vector has changed.
         with Session(engine()) as other:
             other.execute(text("SELECT pg_current_xact_id()"))
             other.commit()
         assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
+        s.rollback()
+        s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
         assert retrieval.search(s, pid, q)["hits"]
-        info[pg_candidates._SLOT] = replace(info[pg_candidates._SLOT], expires=0)
-        assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
-        assert retrieval.search(s, pid, q)["hits"]
+        s.rollback()
 
         def edit(*args, **kwargs):
             with Session(engine()) as writer:

@@ -91,6 +91,30 @@ for suite in ("docker", "browser"):
 
 Review each removed, renamed, repeated or added case. A matching count alone can hide a missing journey. For each earlier failure, inspect its individual result in the new XML and record the reason for any remaining gap. This comparison checks test identities and report integrity. Run the strict workspace assessment separately and leave prior approvals with their original packets.
 
+## Diagnose browser startup
+
+Run the four affected journeys from a fresh web checkout with the synthetic API
+and a new test database. From `web/` use the following for a focused run.
+
+~~~sh
+npm run e2e -- 41-usage 45-schema 46-universe-rules director --workers=1 --retries=0
+~~~
+
+The Chromium fixture in [startup.ts](../web/e2e/startup.ts) checks for chunk
+load errors and React updates before mount, including on reload. An otherwise
+passing journey fails on either signal. Inspect the `browser-startup` attachment
+alongside the server log and trace. It records elapsed milliseconds from fixture
+setup, chunk paths and HTTP or transport results, plus available console call
+frames for pre-mount warnings. Keep these artifacts local.
+
+Distinguish a cold route still compiling at navigation timeout from a failed
+script request after the document arrived. A cancelled request during navigation
+alone does not prove a broken page. Compare a fresh development server with
+the packaged standalone server using the static assets and public directory
+from the same build. Verify the build-time API destination points at the test
+server. Retain both attempts and record the browser, bundler and asset overrides.
+Focused diagnostics do not replace the complete release suites.
+
 ## Review the evidence
 
 Check the original reports before combining runs. A failure, error, skip or disabled count on either the top-level report or an individual suite makes the run incomplete. A case marked failed, skipped, interrupted or with an unknown status cannot establish coverage. Preserve each failed attempt and document the cause, fix and matching retest. Record each earlier unresolved defect even when a later subset passes.

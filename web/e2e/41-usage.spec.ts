@@ -1,7 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./startup";
 
 test("book permissions persist independently of studio test permissions", async ({ page, request }) => {
-  page.setDefaultTimeout(20000);
+  // A cold development build can outlast the action budget on this machine.
+  page.setDefaultNavigationTimeout(90_000);
+  page.setDefaultTimeout(20_000);
   const project = await request.post("/api/projects", { data: { title: "Permissions rehearsal" } });
   expect(project.ok()).toBeTruthy();
   const { id } = await project.json();
