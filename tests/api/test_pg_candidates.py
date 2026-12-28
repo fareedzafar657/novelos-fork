@@ -263,7 +263,7 @@ def test_reuse_requires_same_scope_vector_and_view(large, monkeypatch):
         assert len(calls) == 6
 
 
-def test_commit_during_lookup_returns_verified_hits_without_caching(large, monkeypatch):
+def test_unrelated_commit_during_lookup_retains_verified_scores(large, monkeypatch):
     pid, _ = large
     original = pg_candidates.Scope.unchanged
     checks = []
@@ -283,12 +283,12 @@ def test_commit_during_lookup_returns_verified_hits_without_caching(large, monke
         info.pop(pg_candidates._SLOT, None)
         result = retrieval.search(s, pid, retrieval.Query(query="Moonstone", kind="memory"))
         assert checks == [True]
-        assert pg_candidates._SLOT not in info
+        assert info[pg_candidates._SLOT].matches
         assert result["hits"][0]["text"] == "Moonstone lighthouse"
         assert result["coverage"]["memory"] == "ready" and not result["fallback"]
 
 
-def test_shortlist_expiry_generation_and_edit_during_warm_lookup(large, monkeypatch):
+def test_shortlist_expiry_generation_and_edit_during_warm_lookup(client, large, monkeypatch):
     pid, _ = large
     q = retrieval.Query(query="Moonstone", kind="memory")
     with engine().connect() as connection, Session(connection) as s:
@@ -304,12 +304,17 @@ def test_shortlist_expiry_generation_and_edit_during_warm_lookup(large, monkeypa
         assert retrieval.search(s, pid, q)["hits"]
         assert info[pg_candidates._SLOT].matches
         s.rollback()
-        # A committed transaction outside this scope conservatively invalidates
-        # the shortlist even when no memory or vector has changed.
+        # Another book can ingest text and vectors without losing these scores.
+        other_pid = client.post("/api/projects", json={"title": "Other book"}).json()["id"]
         with Session(engine()) as other:
-            other.execute(text("SELECT pg_current_xact_id()"))
+            other.add(Memory(project_id=other_pid, kind="fact", content="Other book"))
+            generation = IndexGeneration(project_id=other_pid, kind="memory", profile={})
+            other.add(generation)
+            other.flush()
+            other.add(IndexVector(project_id=other_pid, generation_id=generation.id,
+                                  fingerprint="other", values=[0, 1, 0]))
             other.commit()
-        assert pg_candidates.scope(s, pid, "", None).recent.matches == ()
+        assert pg_candidates.scope(s, pid, "", None).recent.matches == info[pg_candidates._SLOT].matches
         s.rollback()
         s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
         assert retrieval.search(s, pid, q)["hits"]
@@ -326,3 +331,42 @@ def test_shortlist_expiry_generation_and_edit_during_warm_lookup(large, monkeypa
             retrieval.search(s, pid, q)
         assert error.value.status_code == 409
         assert not retrieval.search(s, pid, q.model_copy(update={"mode": "lexical"}))["hits"]
+
+
+def test_vector_edit_during_cached_lookup_requires_retry(large, monkeypatch):
+    pid, _ = large
+    query = retrieval.Query(query="Moonstone", kind="memory")
+    with engine().connect() as connection, Session(connection) as s:
+        assert retrieval.search(s, pid, query)["coverage"]["memory"] == "ready"
+        assert connection.info[pg_candidates._SLOT].matches
+        s.rollback()
+
+        def edit_vector(*args, **kwargs):
+            with Session(engine()) as writer:
+                writer.execute(text("""
+                    UPDATE indexvector SET "values" = '[0,1,0]'
+                     WHERE project_id = :pid AND "values"::text = '[1,0,0]'
+                """), {"pid": pid})
+                writer.commit()
+            return [1.0, 0.0, 0.0]
+
+        monkeypatch.setattr(retrieval, "encode", edit_vector)
+        with pytest.raises(retrieval.HTTPException) as error:
+            retrieval.search(s, pid, query)
+        assert error.value.status_code == 409
+        assert not pg_candidates.scope(s, pid, "", None).recent.matches
+
+
+def test_partial_index_preserves_full_top_120_and_duplicates(large):
+    pid, _ = large
+    with Session(engine()) as s:
+        gid = s.scalar(text("SELECT id FROM indexgeneration WHERE project_id=:pid"), {"pid": pid})
+        s.execute(text("DELETE FROM indexvector WHERE id::int < 500"))
+        s.add(Memory(project_id=pid, kind="fact", content="Moonstone lighthouse", id="duplicate"))
+        s.commit()
+        scores, coverage = pg_candidates.scope(s, pid, "", None).nearest(s, gid, [1, 0, 0])
+        assert coverage == "partial"
+        assert scores["1100"] == scores["duplicate"] == 1.0
+        assert len(set(s.scalars(text("SELECT content FROM memory WHERE id = ANY(:ids)"),
+                                 {"ids": list(scores)}))) == 120
+    compare(pid, "Moonstone", kind="memory", mode="vector")

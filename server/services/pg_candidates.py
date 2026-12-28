@@ -31,12 +31,21 @@ _EMBED = """(coalesce(m.agent_id, '') = '' AND m.kind IN ('decision','preference
 # Same UTF-8 JSON bytes as release_review.digest(["memory", body]).
 _HASH = """encode(sha256(convert_to('["memory", ' || to_json(m.content)::text || ']', 'UTF8')), 'hex')"""
 
-# Within one transaction every changed row has a new tuple location or
-# inserting transaction. Never retain this marker across requests.
+# A different global snapshot can still expose exactly the same project.
+# Hash fixed-width row versions in a stable order in ONE statement. Include
+# file identities for table rewrites, and generation rows for index switches.
+# Compare only on a primary, within the bounded lifetime of a pooled entry.
 _SNAPSHOT = text(
     f"""
     SELECT count(*), bool_or({_EMBED}),
-           sha256(string_agg(tidsend(m.ctid) || xidsend(m.xmin), ''::bytea ORDER BY m.ctid))
+           sha256(string_agg(tidsend(m.ctid) || xidsend(m.xmin), ''::bytea ORDER BY m.ctid)),
+           (SELECT sha256(string_agg(tidsend(v.ctid) || xidsend(v.xmin), ''::bytea ORDER BY v.ctid))
+              FROM indexvector v WHERE v.project_id = :pid),
+           (SELECT sha256(string_agg(tidsend(g.ctid) || xidsend(g.xmin), ''::bytea ORDER BY g.ctid))
+              FROM indexgeneration g WHERE g.project_id = :pid),
+           current_user, current_schemas(true),
+           pg_relation_filenode('memory'), pg_relation_filenode('indexvector'),
+           pg_relation_filenode('indexgeneration')
       FROM memory m WHERE {_SCOPE}
 """  # noqa: S608
 )
@@ -65,23 +74,26 @@ def has_native(s: Session) -> bool:
     return bool(s.scalar(_HAS_NATIVE))
 
 
-# Group duplicate fingerprints before applying the same top-120 limit as
-# exact(). A single NULL group signals missing coverage, without windowing
-# all rows or transferring the IDs of unindexed passages.
+# Score each visible fingerprint once. The generation/fingerprint unique
+# constraint gives at most one vector per group. Keep one missing-coverage
+# sentinel outside the top 120, even if thousands of passages lack vectors.
 _NEAREST = text(
     f"""
     WITH grouped AS (
-        SELECT v.fingerprint COLLATE "C" AS fingerprint,
-               array_agg(m.id) FILTER (WHERE v.fingerprint IS NOT NULL) AS ids,
-               1 - (v.embedding
-                    OPERATOR(public.<=>) CAST(:vector AS public.vector)) AS score
-          FROM memory m LEFT JOIN indexvector v
-            ON v.project_id = m.project_id AND v.generation_id = :gid AND v.fingerprint = {_HASH}
-         WHERE {_SCOPE} AND {_EMBED}
-         GROUP BY 1, 3
+        SELECT {_HASH} COLLATE "C" AS fingerprint, array_agg(m.id) AS ids
+          FROM memory m WHERE {_SCOPE} AND {_EMBED}
+         GROUP BY 1
+    ), scored AS MATERIALIZED (
+        SELECT v.fingerprint, g.ids,
+               1 - (v.embedding OPERATOR(public.<=>) CAST(:vector AS public.vector)) AS score
+          FROM grouped g LEFT JOIN indexvector v
+            ON v.project_id = :pid AND v.generation_id = :gid
+           AND v.fingerprint COLLATE "C" = g.fingerprint
     )
-    SELECT fingerprint, ids, score FROM grouped
-    ORDER BY score DESC NULLS FIRST, fingerprint COLLATE "default" LIMIT 121
+    (SELECT * FROM scored WHERE fingerprint IS NULL LIMIT 1)
+    UNION ALL
+    (SELECT * FROM scored WHERE fingerprint IS NOT NULL ORDER BY score DESC, fingerprint LIMIT 120)
+    ORDER BY score DESC NULLS FIRST, fingerprint
 """  # noqa: S608
 )
 _JSON_NEAREST = text(_NEAREST.text.replace("v.embedding", 'v."values"::text::public.vector'))
@@ -92,9 +104,11 @@ def _snapshot(s: Session, params: dict):
     # allowance at 100k rows. Keep the adjustment inside the read savepoint.
     with s.connection().begin_nested() as read:
         s.execute(text("SET LOCAL work_mem = '12MB'"))
-        row = s.execute(_SNAPSHOT, params).one()
+        count, eligible, *versions = s.execute(_SNAPSHOT, params).one()
         read.rollback()
-    return row
+    # Bind the digest to the query scope even when two scopes see identical rows.
+    marker = hashlib.sha256(json.dumps([params, versions], default=bytes.hex).encode()).digest()
+    return count, eligible, marker
 
 
 # One entry per physical connection. A snapshot includes the in-progress
@@ -136,10 +150,13 @@ class Scope:
     recent: _Recent | None = None
 
     def unchanged(self, s: Session) -> bool:
-        if self.recent and self.recent.view == _view(s, self.params):
-            s.connection().info[_SLOT] = self.recent
-            return True
-        return _snapshot(s, self.params) == (self.count, self.eligible, self.marker)
+        view = _view(s, self.params)
+        if ((not self.recent or self.recent.view != view)
+                and _snapshot(s, self.params) != (self.count, self.eligible, self.marker)):
+            return False
+        if self.recent and view:
+            s.connection().info[_SLOT] = replace(self.recent, view=view)
+        return True
 
     def present(self, s: Session, gid: str) -> bool:
         return s.scalar(_PRESENT, {**self.params, "gid": gid})
@@ -148,8 +165,10 @@ class Scope:
         params = {**self.params, "gid": gid, "vector": json.dumps(vector)}
         vector_key = hashlib.sha256(json.dumps([gid, vector]).encode()).digest()
         recent = self.recent
+        # scope() verified this entry before encoding. Recheck all versions
+        # after candidate selection in unchanged(), including on a cache hit.
         if (recent and vector_key == recent.vector_key and recent.expires > time.monotonic()
-                and recent.view == _view(s, self.params)):
+                and _view(s, self.params) is not None):
             return dict(recent.matches), recent.coverage
         # Imports can be severely underestimated. Avoid one random index
         # probe per hash and give this sort a bounded memory allowance.
@@ -247,6 +266,9 @@ def scope(s: Session, pid: str, agent: str, chapter: int | None) -> Scope | None
     if recent and recent.view == view and recent.expires > time.monotonic():
         return Scope(params, *recent.summary, recent)
     summary: tuple[int, bool, bytes] = tuple(_snapshot(s, params))
-    recent = _Recent(view, time.monotonic() + 60, summary) if view else None
+    if view and recent and recent.summary == summary and recent.expires > time.monotonic():
+        recent = replace(recent, view=view)
+    else:
+        recent = _Recent(view, time.monotonic() + 60, summary) if view else None
     snapshot = Scope(params, *summary, recent)
     return snapshot if snapshot.count else None

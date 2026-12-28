@@ -19,9 +19,11 @@ Protected books, books with memories linked to story records, other perspectives
 
 ### Repeated searches
 
-For hybrid and vector queries on PostgreSQL 13+ primaries, each pooled connection may reuse one scope summary and one exact vector shortlist for up to 60 seconds. Reuse requires the same book, agent, chapter, database role, schema context and PostgreSQL visibility snapshot. Reusing scores also requires the same generation and freshly encoded vector. Each search checks eligibility, reads current passages and ranks results. A write in the current transaction disables reuse. A change in the snapshot during lookup triggers the full memory version check before returning.
+For hybrid and vector queries on PostgreSQL 13+ primaries, each pooled connection may reuse one scope summary and one exact vector shortlist for up to 60 seconds. The search groups eligible memory IDs by fingerprint before scoring, so duplicate passages share one cosine calculation. Missing vectors signal partial coverage without consuming a place in the top 120. Each request still checks eligibility, encodes the query when indexed material is available, reads current passages and ranks results.
 
-The entry holds digests, counts, coverage and at most 256 memory IDs with scores. It contains no passage text, query text or raw vectors. A different connection, a new vector or even an unrelated committed transaction can cause a fresh exact scan. Measure first searches and repeated searches separately. Heavy writes and distinct queries can still encounter the cost of full distance scoring.
+An unchanged visibility snapshot permits fast reuse. After a commit elsewhere, the search compares the visible memory row versions and the book's vector and generation row versions in one statement. Changes to other books can therefore leave the shortlist usable. The check includes the book, agent, chapter, database role, schemas and relation files. A new query vector or generation requires new scores. A local write disables reuse. A change during search that fails final project validation requires a retry (HTTP 409).
+
+The entry holds digests, counts, coverage and at most 256 memory IDs with scores. It contains no passage text, query text or raw vectors. Rechecking versions still costs a scan of project metadata. Writes to unpublished generations of the same book conservatively invalidate reuse. Measure first searches, changed queries and repeats separately.
 
 ## Optional semantic search
 
