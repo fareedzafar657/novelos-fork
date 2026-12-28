@@ -73,6 +73,69 @@ and database work. One warm sample is a smoke check only. Provider latency,
 index construction, competing work and browser interaction require separate
 measurements before making performance claims.
 
+### Retrieval latency matrix
+
+Run these commands from the repository root with the test service running.
+Use the path printed by the first command for the second.
+
+```sh
+python -m scripts.docker_db latency
+python -m scripts.retrieval_latency .novelos-db/latency-YYYYMMDD-HHMMSS.jsonl
+```
+
+Allow several minutes. Avoid running another test suite during the drill.
+The runner verifies the loopback test port and uses a disposable schema per
+size. It records one JSON line per request in the ignored database directory.
+Check the pytest exit status first. An interrupted, duplicated or failed sample
+set cannot produce a complete summary.
+
+Each size (32, 1k, 10k and 100k short memories) exercises lexical and hybrid
+API searches under three conditions. Idle has no drill writer. Ingestion
+upserts 64 synthetic memories per batch in another book. Index maintenance
+upserts 256 vectors into that book's unpublished generation. Both simulations
+use one synchronous writer with a 250 ms pause after each commit. They isolate
+the cost of concurrent commits without running an encoder or a full rebuild.
+The writer has no work queue. The overlap count measures requests during
+which at least one of these commits completed.
+
+For each condition and mode three fresh connection pools give three first
+requests and 102 warm requests. The application, operating system and database
+page caches stay warm. Each session alternates changes between two selective
+queries with immediate repeats. The deterministic three-dimensional vectors
+exercise shortlist invalidation without measuring real embedding cost.
+The runner checks the top hit and fallback status on every request and
+requires ready hybrid coverage. SQL phase times cover cursor execution only.
+Nearest scan counts apply to the optimized PostgreSQL path at 1,000 or more
+eligible memories. Smaller books use the general retrieval path.
+
+The offline summary separates first, changed and repeated queries, reports
+nearest-rank p95 and flags results against the proposed warm budgets of
+300 ms for lexical lookup and 2 seconds for hybrid. Treat these as local
+diagnostics for selective synthetic searches. Capture host and container
+resource use separately. Record any competing workload and retain raw
+observations locally with the tested revision.
+
+### Synthetic vector width check
+
+For an additional storage and CPU stress check, run
+`python -m scripts.docker_db dimensions` separately. Allow several GiB of free
+Docker storage for JSON vectors, write-ahead logs and temporary files. This
+uses 65 deterministic dense vectors at each of 768 and 1,024 dimensions.
+At 1k, 10k and 100k passages it checks one first query, one changed vector
+and one immediate repeat. Read the per-request observations in the printed
+`.novelos-db/dimensions-*.jsonl` file. Relation size includes indexes, large
+values and any old row versions from fixture setup. Three observations per
+combination are a sensitivity check only. They cannot establish a tail
+percentile or model quality.
+
+The same command writes a sibling `.comparison.json` file. A temporary
+table contains identical synthetic data in JSON and native pgvector columns.
+The first pair measures initial scans. The next four pairs alternate execution
+order and require identical top-120 IDs and cosine distances. This isolates
+representation cost at 10k rows and 768 dimensions. It excludes authorization,
+fingerprint joins, duplicate grouping and response assembly, so compare these
+timings only with each other.
+
 ## Compose (two services)
 
 ```bash

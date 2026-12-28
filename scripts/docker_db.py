@@ -129,7 +129,9 @@ def backup():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["up", "status", "stop", "migrate", "test", "backup", "drill"])
+    parser.add_argument("command", choices=[
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions",
+    ])
     command = parser.parse_args().command
     if command == "up":
         credentials()
@@ -144,7 +146,14 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command == "drill":
+        if command in ("latency", "dimensions"):
+            report = LOCAL / datetime.now(timezone.utc).strftime(f"{command}-%Y%m%d-%H%M%S.jsonl")
+            report.touch(exist_ok=False)
+            env[f"NOVEL_OS_{command.upper()}_REPORT"] = str(report)
+            print(f"Writing synthetic measurements to {report}", flush=True)
+            run(sys.executable, "-m", "pytest", "-x", "-v", "-o", "addopts=", "--tb=short",
+                f"tests/api/test_retrieval_{command}.py", env=env)
+        elif command == "drill":
             env["NOVEL_OS_DOCKER_DRILL"] = "1"
             run(
                 sys.executable, "-m", "pytest", "-q", "-o", "addopts=", "-o", "junit_family=legacy",
