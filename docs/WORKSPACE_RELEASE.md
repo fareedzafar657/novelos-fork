@@ -41,6 +41,56 @@ with (folder / "evidence.json").open("x", encoding="utf8") as out:
 
 The fingerprint covers tracked runtime and test inputs on disk. Recollect evidence after changes. A reviewer must verify provenance and that the artifacts correspond to that checkout. Digests detect changes but do not authenticate a reviewer.
 
+## Compare a rerun with its baseline
+
+Create a new packet for each candidate. Preserve the old reports and keep diagnostic retries separate. In particular, a pass with slower clicks does not resolve a failure before the page is interactive. Repeat the original keyboard and pointer actions without pacing and record cold startup limits separately. For the backup journey, use a disposable marked destination outside the test data directory, a temporary encryption key and `E2E_WORKSPACE_REHEARSAL=1`.
+
+Run the Docker suite and browser journeys in sequence when they share one PostgreSQL server. Separate schemas isolate records, but a commit in another schema can change the snapshot used for shortlist reuse. Keep concurrent runs as load diagnostics. If a cache check fails, compare the returned passages and coverage separately from whether a cache entry was stored.
+
+Keep development and production browser runs separate. If a development route fails to load a script, retain the failed XML and console log. Run the complete suite on a local production build against a fresh test workspace and record which server served the assets. Use one complete report per environment. A compiled application check cannot certify a standalone deployment.
+
+Before running the suites, record `candidate()` and a digest of the fixture inputs and test selection. Check both again before assembling the manifest. Set `PREVIOUS_PACKET` and `CURRENT_PACKET` to the two local packet directories and run this comparison from the repository root after creating their manifests.
+
+~~~python
+from collections import Counter
+from pathlib import Path
+from xml.etree import ElementTree
+import json
+import os
+
+from scripts.eval.suites.workspace import candidate, parse_tests, sha
+
+previous = Path(os.environ["PREVIOUS_PACKET"]).resolve()
+current = Path(os.environ["CURRENT_PACKET"]).resolve()
+if previous == current:
+    raise SystemExit("Choose separate packets")
+
+def read_packet(folder):
+    return json.loads((folder / "evidence.json").read_text(encoding="utf-8-sig"))
+
+def identities(folder, manifest, suite):
+    raw = (folder / (suite + ".xml")).read_bytes()
+    if sha(raw) != manifest[suite + "_sha256"]:
+        raise SystemExit(f"{folder.name} {suite} digest mismatch")
+    _, counts = parse_tests(raw, suite == "browser")
+    cases = Counter((c.attrib["classname"], c.attrib["name"])
+                    for c in ElementTree.fromstring(raw).iter("testcase"))
+    return cases, counts
+
+old, new = read_packet(previous), read_packet(current)
+if new["candidate"] != candidate():
+    raise SystemExit("Current checkout differs from tested candidate")
+if not new["fixture"] or new["fixture"] != old["fixture"]:
+    raise SystemExit("Reconcile changed fixtures before comparing results")
+for suite in ("docker", "browser"):
+    before, prior = identities(previous, old, suite)
+    after, latest = identities(current, new, suite)
+    print(suite, prior, "->", latest)
+    print("Removed", before - after, "Added", after - before)
+~~~
+
+Review each removed, renamed, repeated or added case. A matching count alone can hide a missing journey. For each earlier failure, inspect its individual result in the new XML and record the reason for any remaining gap. This comparison checks test identities and report integrity. Run the strict workspace assessment separately and leave prior approvals with their original packets.
+
 ## Review the evidence
 
 Check the original reports before combining runs. A failure, error, skip or disabled count on either the top-level report or an individual suite makes the run incomplete. A case marked failed, skipped, interrupted or with an unknown status cannot establish coverage. Preserve each failed attempt and document the cause, fix and matching retest. Record each earlier unresolved defect even when a later subset passes.
