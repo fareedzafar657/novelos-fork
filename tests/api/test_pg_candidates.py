@@ -413,3 +413,79 @@ def test_scoped_revision_skips_version_sorts_and_checks_access(large, monkeypatc
             writer.add(ProjectAccess(project_id=pid))
             writer.commit()
             assert not scope.unchanged(s)
+
+
+def test_coverage_probe_enforces_scope_and_generation(client, large, monkeypatch):
+    pid, url = large
+    other = client.post("/api/projects", json={"title": "Other book"}).json()["id"]
+    with Session(engine()) as s:
+        gid = retrieval.active(s, pid, "memory").id
+        scope = pg_candidates.scope(s, pid, "", 5)
+        assert scope.present(s, gid)
+        assert not scope.present(s, "unknown")
+        # Leave only a late fingerprint. A second generation still covers the
+        # entire book, but none of its vectors can satisfy the active probe.
+        previous = IndexGeneration(project_id=pid, kind="memory", profile={}, status="previous")
+        s.add(previous)
+        s.flush()
+        s.execute(text("UPDATE indexvector SET generation_id=:other WHERE id <> '1100'"), {"other": previous.id})
+        assert scope.present(s, gid)
+        s.execute(text("UPDATE indexvector SET project_id=:other WHERE id='1100'"), {"other": other})
+        assert not scope.present(s, gid)
+        s.execute(text("UPDATE indexvector SET project_id=:pid WHERE id='1100'"), {"pid": pid})
+        s.execute(text("UPDATE memory SET valid_from_chapter=6 WHERE id='1100'"))
+        assert not scope.present(s, gid)
+        assert pg_candidates.scope(s, pid, "", 6).present(s, gid)
+        s.add(Memory(project_id=pid, kind="fact", content="Moonstone lighthouse", valid_to_chapter=5))
+        s.flush()
+        assert not scope.present(s, gid)
+        s.commit()
+    with monkeypatch.context() as patch:
+        patch.setattr(retrieval, "encode", lambda *a, **kw: pytest.fail("No eligible indexed passage"))
+        result = search(client, url, "Moonstone", kind="memory", chapter=5)
+        assert result["coverage"]["memory"] == "awaiting refresh" and result["fallback"]
+    with Session(engine()) as s:
+        scope = pg_candidates.scope(s, pid, "", 6)
+        s.add(ProjectAccess(project_id=pid))
+        s.flush()
+        assert not scope.present(s, gid)
+
+
+def test_coverage_fallback_uses_full_scope_and_restores_settings(large, monkeypatch):
+    pid, _ = large
+    # Force the short probe to miss independently of PostgreSQL heap order.
+    monkeypatch.setattr(pg_candidates, "_PRESENT", text("SELECT false"))
+    settings = text("SELECT current_setting('enable_nestloop'), current_setting('work_mem')")
+    with Session(engine()) as s:
+        scope = pg_candidates.scope(s, pid, "", None)
+        gid = retrieval.active(s, pid, "memory").id
+        before = s.execute(settings).one()
+        assert scope.present(s, gid)
+        with monkeypatch.context() as patch:
+            # An empty generation must return before the full-scope join.
+            patch.setattr(pg_candidates, "_PRESENT_FALLBACK", text("SELECT true"))
+            assert not scope.present(s, "empty")
+        s.add(StoryRecord(project_id=pid, memory_id="1"))
+        s.flush()
+        assert not scope.present(s, gid)
+        assert s.execute(settings).one() == before
+
+
+def test_coverage_plan_with_memory_statistics_only(large):
+    pid, _ = large
+    with Session(engine()) as s:
+        gid = retrieval.active(s, pid, "memory").id
+        s.execute(text("ANALYZE memory"))
+        params = {"pid": pid, "gid": gid, "agent": "", "chapter": None}
+        plan = s.scalar(text("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "
+                             + pg_candidates._PRESENT.text), params)[0]["Plan"]
+        assert plan["Temp Written Blocks"] == 0
+        nodes = [plan]
+        probes = []
+        while nodes:
+            node = nodes.pop()
+            if node.get("Relation Name") == "indexvector" and node["Actual Loops"]:
+                probes.append(node)
+            nodes.extend(node.get("Plans", []))
+        assert probes
+        assert all(node["Actual Rows"] <= 1 and node["Actual Loops"] == 1 for node in probes)

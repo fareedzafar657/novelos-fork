@@ -31,7 +31,7 @@ def plan_record(message):
     sql = plan["Query Text"].strip()
     if sql.startswith("WITH grouped AS") and "indexvector" in sql:
         phase = "nearest"
-    elif sql.startswith("SELECT EXISTS") and "JOIN indexvector" in sql:
+    elif sql.startswith("SELECT EXISTS") and ("FROM indexvector" in sql or "JOIN indexvector" in sql):
         phase = "present"
     elif sql.startswith("SELECT m.id, m.content, m.kind, m.chapter"):
         phase = "candidates"

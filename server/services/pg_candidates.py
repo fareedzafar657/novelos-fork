@@ -50,7 +50,27 @@ _SNAPSHOT = text(
       FROM memory m WHERE {_SCOPE}
 """  # noqa: S608
 )
+# While table statistics disagree, an ordinary join can materialize a
+# generation just to confirm one match. Bound the outer scan and probe the
+# unique (generation_id, fingerprint) key, checking the owner on that row.
 _PRESENT = text(
+    f"""
+    SELECT EXISTS (
+        SELECT FROM (
+            SELECT {_HASH} AS fingerprint FROM memory m
+             WHERE {_SCOPE} AND {_EMBED} LIMIT 8
+        ) eligible
+        WHERE (SELECT v.project_id = :pid FROM indexvector v
+                WHERE v.generation_id = :gid AND v.fingerprint = eligible.fingerprint)
+    )
+"""  # noqa: S608
+)
+_HAS_VECTORS = text("""
+    SELECT EXISTS (SELECT FROM indexvector WHERE project_id = :pid AND generation_id = :gid)
+""")
+# The first eight may all be new or edited. Check the complete scope on
+# a miss without issuing an index lookup per passage in a sparse generation.
+_PRESENT_FALLBACK = text(
     f"""
     SELECT EXISTS (
         SELECT FROM memory m JOIN indexvector v
@@ -199,7 +219,18 @@ class Scope:
         return True
 
     def present(self, s: Session, gid: str) -> bool:
-        return s.scalar(_PRESENT, {**self.params, "gid": gid})
+        params = {**self.params, "gid": gid}
+        if s.scalar(_PRESENT, params):
+            return True
+        if not s.scalar(_HAS_VECTORS, params):
+            return False
+        # Restore planner settings before encoding or doing any other work.
+        with s.connection().begin_nested() as read:
+            s.execute(text("SET LOCAL enable_nestloop = off"))
+            s.execute(text("SET LOCAL work_mem = '24MB'"))
+            found = s.scalar(_PRESENT_FALLBACK, params)
+            read.rollback()
+        return found
 
     def nearest(self, s: Session, gid: str, vector: list) -> tuple[dict, str]:
         params = {**self.params, "gid": gid, "vector": json.dumps(vector)}

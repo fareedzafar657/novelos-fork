@@ -2,6 +2,8 @@ import json
 
 from retrieval_diagnostics import plan_record
 
+from server.services import pg_candidates
+
 
 def test_plan_keeps_execution_counters_without_text_or_predicates():
     plan = {
@@ -17,3 +19,9 @@ def test_plan_keeps_execution_counters_without_text_or_predicates():
     assert plan_record("other notice") is None
     plan["Query Text"] = "DELETE FROM indexvector"
     assert plan_record("duration: 40 ms  plan:\n" + json.dumps(plan)) is None
+
+
+def test_coverage_probe_timing_is_classified():
+    for statement in (pg_candidates._PRESENT, pg_candidates._HAS_VECTORS, pg_candidates._PRESENT_FALLBACK):
+        plan = {"Query Text": statement.text, "Plan": {"Node Type": "Result"}}
+        assert plan_record("duration: 7 ms  plan:\n" + json.dumps(plan))["phase"] == "present"

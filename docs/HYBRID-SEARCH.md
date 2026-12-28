@@ -19,6 +19,8 @@ Protected books, books with memories linked to story records, other perspectives
 
 ### Repeated searches
 
+Before encoding a query, the large-memory search checks whether the active generation covers any eligible passage. It probes up to eight eligible fingerprints using the unique generation and fingerprint key and verifies project ownership. If all probes miss, an empty generation returns immediately. For a nonempty generation a fallback checks the full eligible scope with nested loops discouraged inside a read-only savepoint. This avoids mistaking sparse coverage for an empty index. Both passage checks enforce current visibility. The eight-passage limit applies only to this initial check. Exact ranking still considers all eligible indexed fingerprints.
+
 For hybrid and vector queries on PostgreSQL 13+ primaries, each pooled connection may reuse one scope summary and one exact vector shortlist for up to 60 seconds. The search groups eligible memory IDs by fingerprint before scoring, so duplicate passages share one cosine calculation. Missing vectors signal partial coverage without consuming a place in the top 120. Each request still checks eligibility, encodes the query when indexed material is available, reads current passages and ranks results.
 
 On migrated PostgreSQL primaries, search checks transaction stamps for this project's memory, vector and generation writes before and after selection. An unrelated commit leaves the shortlist usable. The check includes the book, agent, chapter, database role, schemas and relation files. Protection and story bindings are checked directly. A new query vector or generation requires new scores. A local write disables reuse. A change during search that fails final validation requires a retry (HTTP 409).
