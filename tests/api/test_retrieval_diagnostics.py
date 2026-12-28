@@ -2,7 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from retrieval_contention import BatchGate, parse_counters
+from retrieval_contention import BatchGate, ScanPause, parse_counters
 from retrieval_diagnostics import plan_record
 
 from server.services import pg_candidates
@@ -14,10 +14,23 @@ def test_container_totals_include_all_devices_and_only_some_pressure():
 usage_usec 90
 user_usec 10
 some avg10=0.03 avg60=1.21 avg300=1.92 total=45
-full avg10=0.00 avg60=0.50 avg300=1.00 total=23"""
-    assert parse_counters(raw) == {"rbytes": 16, "wbytes": 1200, "cpu_us": 90, "io_stall_us": 45}
+full avg10=0.00 avg60=0.50 avg300=1.00 total=23
+cpu_some avg10=0.00 avg60=0.50 avg300=1.00 total=51"""
+    assert parse_counters(raw) == {
+        "rbytes": 16, "wbytes": 1200, "cpu_us": 90, "io_stall_us": 45, "cpu_stall_us": 51,
+    }
     with pytest.raises(ValueError, match="cgroup"):
         parse_counters("usage_usec 90")
+
+
+def test_adaptive_comparison_records_only_real_waits():
+    outcomes = iter((None, True, False))
+    pause = ScanPause(lambda: next(outcomes))
+    pause.checkpoint()
+    pause.enabled.set()
+    for _ in range(3):
+        pause.checkpoint()
+    assert [released for _, released in pause.waits] == [True, False]
 
 
 def test_worker_parks_until_resumed():

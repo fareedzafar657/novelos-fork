@@ -175,12 +175,14 @@ def main():
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
     parser.add_argument("--analyze", action="store_true", help="Refresh disposable fixture statistics before search")
-    parser.add_argument("--contention", action="store_true", help="Pair exact searches with and without staging writes")
+    pairing = parser.add_mutually_exclusive_group()
+    pairing.add_argument("--contention", action="store_true", help="Pair exact searches with and without staging writes")
+    pairing.add_argument("--adaptive", action="store_true", help="Compare current pacing with bounded scan pauses")
     args = parser.parse_args()
     if args.analyze and args.command != "diagnose":
         parser.error("--analyze requires diagnose")
-    if args.contention and args.command != "diagnose":
-        parser.error("--contention requires diagnose")
+    if (args.contention or args.adaptive) and args.command != "diagnose":
+        parser.error("--contention and --adaptive require diagnose")
     command = args.command
     if args.dimension and command != "latency":
         parser.error("--dimension requires the latency command")
@@ -200,6 +202,8 @@ def main():
         if command == "diagnose":
             if args.contention:
                 env["NOVEL_OS_CONTENTION"] = "1"
+            if args.adaptive:
+                env["NOVEL_OS_ADAPTIVE"] = "1"
             diagnose(env, args.analyze)
         elif command in ("latency", "dimensions", "lexical", "indexing"):
             label = command

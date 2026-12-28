@@ -204,6 +204,22 @@ time and `io_stall_us` measures time with at least one task stalled on I/O.
 PostgreSQL shared reads can hit the OS cache. Neither those reads nor the
 container counters give a direct measurement of physical host disk latency.
 
+To isolate the extra wait between reuse batches, run
+`python -m scripts.docker_db diagnose --adaptive` on the same test service.
+Add `--analyze` for an explicit statistics refresh. The worker stays active
+in both halves. Match by `session` and `pair` and compare `policy` values
+`baseline` (ordinary batch limits and delays) and `adaptive` (also wait up to
+500 ms for exact searches). Both require identical ranked results and a fresh
+exact plan per request. Use a successful exit to confirm all sessions completed.
+
+For each policy, divide total window `rows` by the sum of `end - start` to
+compare committed rows per second. This comparison counts progress at commit
+before the worker's normal delay. Window summaries also include `pauses`,
+`timeouts` (waits that reached the cap) and `pause_seconds`. Both paired drills
+record `cpu_stall_us`, the Linux CPU pressure counter for time with at least one
+runnable container task waiting for CPU. It includes all test service processes
+and cannot attribute a stall to a specific search or measure host saturation.
+
 The printed JSONL report contains timings for each request, including the
 eligible-vector existence check (`present`), exact scoring (`nearest`) and
 candidate fetch. Plans for these statements taking at least 5 ms include

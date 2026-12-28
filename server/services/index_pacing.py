@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 _readers = 0
-_guard = threading.Lock()
+_guard = threading.Condition()
 
 
 @contextmanager
@@ -21,6 +21,18 @@ def scanning():
     finally:
         with _guard:
             _readers -= 1
+            if not _readers:
+                _guard.notify_all()
+
+
+def pause_for_search() -> bool | None:
+    """Wait between copy batches. Return None if idle, False on timeout."""
+    with _guard:
+        if not _readers:
+            return None
+        # Release the mutex while waiting. Continuous scans still permit a
+        # small batch and another cancellation check after half a second.
+        return _guard.wait_for(lambda: _readers == 0, timeout=0.5)
 
 
 def limits(dimension: int) -> tuple[int, float]:

@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from retrieval_contention import BatchGate, paired_searches
+from retrieval_contention import BatchGate, ScanPause, paired_searches
 from retrieval_diagnostics import profile as profile_queries
 from sqlalchemy import text
 from sqlmodel import Session
@@ -20,7 +20,7 @@ from test_retrieval_scale import seed
 from scripts.retrieval_latency import p95
 from server.db import engine
 from server.models import IndexGeneration
-from server.services import index_jobs, pg_candidates, retrieval
+from server.services import index_jobs, index_pacing, pg_candidates, retrieval
 
 pytestmark = pytest.mark.skipif(not os.getenv("NOVEL_OS_INDEXING_REPORT"), reason="explicit Docker indexing drill")
 
@@ -29,7 +29,9 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     db = engine()
     diagnostic = os.getenv("NOVEL_OS_DIAGNOSTICS")
     contention = os.getenv("NOVEL_OS_CONTENTION") == "1"
-    assert not contention or diagnostic
+    adaptive = os.getenv("NOVEL_OS_ADAPTIVE") == "1"
+    assert not (contention and adaptive)
+    assert not (contention or adaptive) or diagnostic
     assert db.url.host == "127.0.0.1" and db.url.port == 55434
     if diagnostic:
         assert re.fullmatch(r"novel_os_diag_[0-9a-f]{16}", diagnostic) and db.url.database == diagnostic
@@ -69,13 +71,26 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
     ready = Event()
     committed = []
     gate = BatchGate()
+    pause = ScanPause(index_pacing.pause_for_search) if adaptive else None
+    if pause:
+        monkeypatch.setattr(index_pacing, "pause_for_search", pause.checkpoint)
+        stage = index_jobs.stage_batch
+
+        def count_commit(bind, pid, key, token, run_id, profile, source, action, batch, done, total):
+            progress = stage(bind, pid, key, token, run_id, profile, source, action, batch, done, total)
+            if progress is not None:
+                committed.append(progress - done)
+            return progress
+
+        monkeypatch.setattr(index_jobs, "stage_batch", count_commit)
 
     def observe(*args):
         for action, batch, delay in batches(*args):
             assert action == "copy"
             yield action, batch, delay
             # The worker resumes this iterator only after commit and yield.
-            committed.append(len(batch))
+            if not pause:
+                committed.append(len(batch))
             ready.set()
             if contention:
                 gate.checkpoint()
@@ -112,8 +127,8 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                 offset = len(committed)
                 start = time.perf_counter()
                 with measure_sql() as phases:
-                    if contention:
-                        paired_searches(run, gate, committed, ready, worker, lookup, phases, plans, out)
+                    if contention or adaptive:
+                        paired_searches(run, gate, committed, ready, worker, lookup, phases, plans, out, pause)
                         continue
                     for step in range(35):
                         query = ("Moonstone", "lighthouse")[((step + 1) // 2) % 2]
@@ -158,7 +173,7 @@ def test_indexing_under_search(client, project, isolated_database, monkeypatch):
                 finally:
                     gate.enabled.set()
                 assert worker.result()["status"] == "stopped"
-        if contention:
+        if contention or adaptive:
             return
         assert len(warm) == 102
         print(json.dumps({"warm": len(warm), "p95_ms": p95(warm)}), file=out)

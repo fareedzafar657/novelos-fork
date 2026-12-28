@@ -104,7 +104,7 @@ def test_drill_cannot_target_development(tmp_path, monkeypatch, command):
         assert calls[0]["NOVEL_OS_DOCKER_DRILL"] == "1"
 
 
-@pytest.mark.parametrize("extra", [[], ["--contention"]])
+@pytest.mark.parametrize("extra", [[], ["--contention"], ["--adaptive"]])
 def test_profile_database_is_disposable_even_on_failure(tmp_path, monkeypatch, extra):
     monkeypatch.setattr(db, "LOCAL", tmp_path)
     (tmp_path / "test_app").write_text("synthetic")
@@ -122,7 +122,8 @@ def test_profile_database_is_disposable_even_on_failure(tmp_path, monkeypatch, e
         name = env["NOVEL_OS_DIAGNOSTICS"]
         assert name.startswith("novel_os_diag_") and name == commands[0][-1]
         assert env["NOVEL_OS_ANALYZE_FIRST"] == "1"
-        assert (env.get("NOVEL_OS_CONTENTION") == "1") == bool(extra)
+        assert (env.get("NOVEL_OS_CONTENTION") == "1") == ("--contention" in extra)
+        assert (env.get("NOVEL_OS_ADAPTIVE") == "1") == ("--adaptive" in extra)
         assert env["NOVEL_OS_TEST_DATABASE_URL"] == env["NOVEL_OS_DATABASE_URL"]
         assert env["NOVEL_OS_DATABASE_URL"].endswith(":55434/" + name)
         assert env["NOVEL_OS_LLM"] == "fake" and env["NOVEL_OS_NO_EMBED"] == "1"
@@ -140,8 +141,11 @@ def test_profile_database_is_disposable_even_on_failure(tmp_path, monkeypatch, e
     assert commands[-1][-1] == commands[0][-1]
 
 
-def test_contention_requires_disposable_diagnostics(monkeypatch):
-    monkeypatch.setattr(db.sys, "argv", ["docker_db", "indexing", "--contention"])
+@pytest.mark.parametrize("args", [
+    ["indexing", "--contention"], ["indexing", "--adaptive"], ["diagnose", "--adaptive", "--contention"],
+])
+def test_contention_requires_disposable_diagnostics(monkeypatch, args):
+    monkeypatch.setattr(db.sys, "argv", ["docker_db", *args])
     with pytest.raises(SystemExit) as exc:
         db.main()
     assert exc.value.code == 2

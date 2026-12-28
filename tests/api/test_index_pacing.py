@@ -1,5 +1,7 @@
 """Staging checkpoints, pressure signals and cross-connection writer exclusion."""
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from sqlalchemy import text
@@ -10,6 +12,48 @@ from test_hybrid_search import add, build, command, indexed, status  # noqa: F40
 from server.db import engine
 from server.models import IndexGeneration, Memory
 from server.services import index_jobs, index_pacing, retrieval
+
+
+def test_copy_pause_releases_after_last_reader_even_on_error(monkeypatch):
+    assert index_pacing.pause_for_search() is None
+    entered = Event()
+    wait_for = index_pacing._guard.wait_for
+
+    def observe(predicate, timeout):
+        assert timeout == 0.5
+        entered.set()
+        return wait_for(predicate, timeout=5)
+
+    monkeypatch.setattr(index_pacing._guard, "wait_for", observe)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with index_pacing.scanning():
+            with pytest.raises(RuntimeError, match="failed query"), index_pacing.scanning():
+                waiting = pool.submit(index_pacing.pause_for_search)
+                assert entered.wait(5)
+                raise RuntimeError("failed query")
+            assert not waiting.done()
+        assert waiting.result(timeout=5) is True
+    assert index_pacing.pause_for_search() is None
+
+
+def test_copy_pause_times_out_under_continuous_search():
+    with index_pacing.scanning():
+        assert index_pacing.pause_for_search() is False
+        assert index_pacing.limits(1024) == (4, 0.100)
+
+
+def test_pause_only_between_reuse_batches(monkeypatch):
+    calls = []
+    monkeypatch.setattr(index_pacing, "pause_for_search", lambda: calls.append(True))
+    reuse = {str(i) for i in range(33)}
+    batches = index_jobs.staging_batches(reuse | {"new"}, {"old"}, reuse, 1024)
+    assert next(batches)[0] == "delete"
+    assert next(batches)[0] == "copy"
+    assert not calls
+    assert next(batches)[0] == "copy"
+    assert calls == [True]
+    assert [action for action, _, _ in batches] == ["encode"]
+    assert calls == [True]
 
 
 def test_dynamic_batches_and_reader_cleanup():
