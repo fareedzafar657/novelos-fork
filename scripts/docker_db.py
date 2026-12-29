@@ -173,7 +173,7 @@ def diagnose(env, analyze):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=[
-        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing", "diagnose", "accuracy",
+        "up", "status", "stop", "migrate", "test", "backup", "drill", "latency", "dimensions", "lexical", "indexing", "diagnose", "accuracy", "citations",
     ])
     parser.add_argument("--dimension", type=int, choices=(768, 1024), help="Dense native latency fixture width")
     parser.add_argument("--encoder", choices=("paraphrase-multilingual:278m", "qwen3-embedding:0.6b"))
@@ -204,7 +204,11 @@ def main():
         if address.stdout.strip() != f"127.0.0.1:{PORTS[service]}":
             raise SystemExit("Unexpected database endpoint. Check the local Docker stack.")
         env = client_env(service)
-        if command == "accuracy":
+        if command == "citations":
+            env["NOVEL_OS_LIVE_CITATIONS"] = "1"
+            run(sys.executable, "-m", "pytest", "-s", "-v", "-o", "addopts=", "--tb=short",
+                "tests/api/test_live_citations.py", env=env)
+        elif command == "accuracy":
             report = LOCAL / f"accuracy-{secrets.token_hex(8)}.jsonl"
             env.update(NOVEL_OS_ACCURACY_REPORT=str(report), NOVEL_OS_ACCURACY_ENCODER=args.encoder)
             print(f"Writing synthetic accuracy results to {report}", flush=True)

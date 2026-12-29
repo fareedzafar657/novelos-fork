@@ -8,6 +8,17 @@ from test_release_policy import apply, approve, link, publish, setup, source, su
 from server.services.sufficiency import Claim, assess
 
 
+def test_japanese_particle_in_registered_name():
+    claims = {"a": Claim("森の町", "町長", (), True, "楓"),
+              "b": Claim("楓", "所属", (), True, "西組")}
+    assert assess("森の町の町長は？", claims, {"a"})["id"] == "a"
+    assert assess("森の町の町長の所属は？", claims, {"a", "b"})["path"] == ["a", "b"]
+    assert assess("森の町の町長の所属は？", claims, {"a"})["decision"] == "abstain"
+    assert assess("森の町の人口は？", claims, {"a", "b"})["decision"] == "abstain"
+    claims["c"] = Claim("森", "町", (), True, "川")
+    assert assess("森の町の町長は？", claims, set(claims))["decision"] == "clarify"
+
+
 def test_chain_requires_every_current_citation_in_this_book(client):
     library, root = setup(client)
     first = submit(client, library, source(client, root, "Register"), subject="Reef", attribute="keeper",

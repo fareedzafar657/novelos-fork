@@ -480,6 +480,8 @@ class LLMClient:
         self._explicit_api_key = api_key
         # None leaves each provider at its own default.
         self.temperature = temperature
+        # Opt-in for a single non-streaming OpenAI-compatible client.
+        self.response_format: dict | None = None
         self.timeout = llm_timeout()
         # Token usage of the most recent completion: {"input": int, "output": int}.
         self.last_usage: dict = {}
@@ -1187,6 +1189,7 @@ class LLMClient:
     def _complete_openai_shape(self, system: str, user: str) -> str:
         resp = self._backend.chat.completions.create(
             model=self.model,
+            **({"response_format": self.response_format} if self.response_format else {}),
             max_tokens=self.max_tokens,
             messages=[
                 {"role": "system", "content": system},

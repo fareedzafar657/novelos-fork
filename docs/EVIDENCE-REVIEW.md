@@ -42,6 +42,38 @@ This check establishes agreement with approved records. It cannot establish
 whether the source itself is correct. Free-form Writers' Room replies do
 not pass through this validator.
 
+### Local citation evaluation
+
+The citation request uses temperature zero and asks Ollama for structured
+JSON. Use a local server that supports JSON schemas on chat completions.
+The schema specifies field names and types. It supplies no expected answer
+or valid citation IDs. The server independently checks every returned field
+and withholds the whole draft on a mismatch. If the model or server cannot
+complete the request, the original record answer remains available by
+checking evidence again. Other chats keep their normal output format.
+
+With the [Docker test database](DOCKER.md) already running, start a separate
+local Ollama container for this optional drill. The initial pull needs internet
+access. The named volume retains the model for repeat runs.
+
+```sh
+docker run -d --name novelos-citations --memory=1536m --cpus=1 -e OLLAMA_NO_CLOUD=1 -e OLLAMA_CONTEXT_LENGTH=3072 -e OLLAMA_NUM_PARALLEL=1 -v novelos-citations:/root/.ollama -p 127.0.0.1:55439:11434 ollama/ollama
+docker exec novelos-citations ollama pull qwen2.5:0.5b
+python scripts/docker_db.py citations
+docker stop novelos-citations
+```
+
+For subsequent runs use `docker start novelos-citations` before the Python
+command. The opt-in test uses synthetic records, a disposable schema on
+port 55434 and a fixed local text route on port 55439. The printed summary
+lists elapsed model seconds and zero-based withheld case indices.
+`exact_values` counts raw terminal matches and `exact_chains` counts complete
+ordered matches of every claim and citation in the raw draft. Compare
+accepted drafts with the number of calls. The test fails for a wrong
+displayed answer, citation or locator, an unsupported generation offer,
+or zero accepted drafts. A passing test can still have low coverage.
+This is a repeatable regression set. Use new cases for blind evaluation.
+
 ## Findings and decisions
 
 The selection check includes existing continuity findings with matching quotations, disagreements and a narrow English condition check. For example, an explicit rule saying a named technique's user “must touch the lamp” can flag “without touching the lamp” in the same sentence as that technique. Omitted contact alone cannot establish a violation. This check cannot infer arbitrary paraphrases, calculate routes or reconstruct a character's unstated knowledge. Review evidence before deciding. Severity describes the potential impact. Confidence describes the evidence.

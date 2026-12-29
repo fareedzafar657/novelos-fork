@@ -124,3 +124,25 @@ def test_strict_citation_alignment():
     for bad_steps in [records[:1], records[::-1], records + records, [records[0], dict(records[1], cite="a")],
                       [dict(records[0], value="Elm?"), records[1]]]:
         assert not cited_answers.faithful(json.dumps({**draft, "steps": bad_steps}), answer)
+
+
+def test_response_format_is_local_to_the_citation_client(monkeypatch):
+    monkeypatch.setenv("NOVEL_OS_LLM", "ollama")
+    sent = []
+
+    def reply(**kwargs):
+        sent.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+
+    route = llm.Route("ollama", "fixture", "http://127.0.0.1:55439")
+    for structured in (True, False):
+        client = llm.client_for(route, 2048)
+        monkeypatch.setattr(client._backend.chat.completions, "create", reply)
+        if structured:
+            client.response_format = cited_answers.FORMAT
+        assert client._complete_once("system", "question") == "{}"
+    schema = sent[0]["response_format"]["json_schema"]["schema"]
+    step = schema["properties"]["steps"]["items"]
+    assert set(step["required"]) == {"subject", "attribute", "value", "cite"}
+    assert step["properties"]["cite"] == {"type": "string"}
+    assert "response_format" not in sent[1]

@@ -73,6 +73,20 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
         start, *fields = _fields(question)
         if len(fields) < 2:
             return None
+        if "の" in question and start and all(fields):
+            # A registered name can itself contain の. Never choose between
+            # a literal name and a shorter, independently known path root.
+            labels = {norm(name) for item in claims.values()
+                      for name in (item.subject, *item.aliases)}
+            parts = [start, *fields]
+            roots = [i for i in range(1, len(parts)) if "の".join(parts[:i]) in labels]
+            if len(roots) > 1:
+                return Path(ambiguous=True)
+            if roots and roots[0] > 1:
+                start = "の".join(parts[:roots[0]])
+                fields = parts[roots[0]:]
+                if len(fields) == 1:
+                    return None
     if len(fields) > 3:
         return Path(truncated=True)
     if not start or not all(fields):
