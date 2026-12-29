@@ -19,6 +19,7 @@ type Origin = {
   unit?: string; creator?: string; language?: string; box?: number[]; review?: string; start?: number;
 };
 export type Comparison = {
+  machine_output?: string; adjustments?: string[];
   id: string; created_at: string; original: string; origin: Origin; reference?: Origin;
   source: string; target: string; alternative: string; warnings: string[]; stale: boolean;
   provider: string; model: string; note: string; speaker: string; listener: string;
@@ -32,7 +33,7 @@ export const languages = {
   units: (url: string, key: string) => api.get<Unit[]>(url + "/units/" + key),
   compare: (url: string, body: unknown) => api.post(url + "/compare", body),
   history: (url: string, offset: number) => api.get<Comparison[]>(url + "/history?offset=" + offset),
-  review: (url: string, id: string, alternative: string) =>
-    api.post(url + "/history/" + id + "/review", { alternative, confirmed: true }),
+  review: (url: string, id: string, alternative: string, reason = "") =>
+    api.post(url + "/history/" + id + "/review", { alternative, reason, confirmed: true }),
   remove: (url: string, key: string) => api.del(url + "/history/" + key),
 };

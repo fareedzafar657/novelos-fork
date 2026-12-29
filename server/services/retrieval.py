@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, col, select
 
 from .. import llm
@@ -35,6 +36,7 @@ class Profile(rr.Strict):
 class Query(rr.Strict):
     query: rr.Reason
     mode: Literal["lexical", "vector", "hybrid"] = "hybrid"
+    quick: bool = False
     kind: Literal["all", "memory", "library"] = "all"
     chapter: int | None = Field(default=None, ge=0)
     agent: str = ""
@@ -360,8 +362,15 @@ def semantic_scores(s: Session, pid: str, docs: list[Document], query: str,
                     coverage[kind] = "awaiting refresh"
                     continue
                 queries[route] = encode(s, pid, profile, query, background=False)
-                with s.begin_nested():
-                    matches, coverage[kind] = database.nearest(s, generation.id, queries[route])
+                try:
+                    with s.begin_nested():
+                        matches, coverage[kind] = database.nearest(s, generation.id, queries[route])
+                except (DBAPIError, TimeoutError) as exc:
+                    if not database.quick or (isinstance(exc, DBAPIError)
+                                              and getattr(exc.orig, "sqlstate", "") != "57014"):
+                        raise
+                    coverage[kind] = "scan interrupted"
+                    continue
                 scores.update(matches)
                 continue
             allowed = {d.fingerprint for d in eligible}
@@ -397,6 +406,8 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
             lexical_params = pg_candidates.large_scope(s, pid, q.agent, q.chapter)
         else:
             scope = pg_candidates.scope(s, pid, q.agent, q.chapter)
+            if scope:
+                scope.quick = q.quick and q.mode == "hybrid"
     # Library aliases still participate in expansion, ambiguity and fusion.
     scoped = scope is not None or lexical_params is not None
     selection = q.model_copy(update={"kind": "library"}) if scoped else q

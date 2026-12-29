@@ -425,6 +425,68 @@ def test_large_native_scoring_matches_serial_and_restores_planner(project, monke
         assert observed == [("off", "2MB"), ("off", "2MB"), ("on", "8MB")]
 
 
+def test_rank_first_requires_complete_coverage_and_visible_winners(large, monkeypatch):
+    pid, _ = large
+    probes = []
+    execute = Session.execute
+
+    def observe(session, statement, *args, **kwargs):
+        if statement is pg_candidates._RANK_FIRST:
+            probes.append("rank")
+        if statement is pg_candidates._NEAREST:
+            probes.append("full")
+        return execute(session, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "execute", observe)
+    with Session(engine()) as s:
+        gid = retrieval.active(s, pid, "memory").id
+        # Exercise the large-book threshold on a small deterministic fixture.
+        scope = replace(pg_candidates.scope(s, pid, "", None), count=50_000)
+        scope.nearest(s, gid, [1, 0, 0])
+        actual = scope.nearest(s, gid, [0, 1, 0])
+        assert probes == ["full", "rank"]
+        assert actual == replace(scope, recent=None).nearest(s, gid, [0, 1, 0])
+        assert scope.unchanged(s)
+        s.commit()
+        # Leave the winning vector in the generation after its only visible
+        # passage disappears. It must not displace the last eligible result.
+        s.execute(text("DELETE FROM memory WHERE project_id=:pid AND content='Moonstone lighthouse'"), {"pid": pid})
+        s.commit()
+        scope = replace(pg_candidates.scope(s, pid, "", None), count=50_000)
+        probes.clear()
+        scope.nearest(s, gid, [0, 1, 0])
+        actual = scope.nearest(s, gid, [1, 0, 0])
+        assert probes == ["full", "rank", "full"]
+        assert actual == replace(scope, recent=None).nearest(s, gid, [1, 0, 0])
+        assert "1100" not in actual[0]
+
+
+def test_quick_hybrid_timeout_restores_settings_and_keeps_current_keywords(large, monkeypatch):
+    pid, _ = large
+    execute = Session.execute
+
+    def stall(session, statement, *args, **kwargs):
+        if statement is pg_candidates._NEAREST:
+            execute(session, text("SELECT pg_sleep(2)"))
+        return execute(session, statement, *args, **kwargs)
+
+    with Session(engine()) as s:
+        s.execute(text("SET LOCAL statement_timeout = '900ms'"))
+        s.connection().info.pop(pg_candidates._SLOT, None)
+        query = retrieval.Query(query="Moonstone", kind="memory", quick=True)
+        with monkeypatch.context() as local:
+            local.setattr(Session, "execute", stall)
+            result = retrieval.search(s, pid, query)
+        assert result["fallback"] and result["coverage"]["memory"] == "scan interrupted"
+        assert result["hits"][0]["text"] == "Moonstone lighthouse"
+        assert s.scalar(text("SHOW statement_timeout")) == "900ms"
+        assert not s.connection().info[pg_candidates._SLOT].matches
+        s.execute(text("SET LOCAL statement_timeout = 0"))
+        full = retrieval.search(s, pid, query.model_copy(update={"quick": False}))
+        assert not full["fallback"] and full["coverage"]["memory"] == "ready"
+        assert s.scalar(text("SHOW statement_timeout")) == "0"
+
+
 def test_partial_index_preserves_full_top_120_and_duplicates(large):
     pid, _ = large
     with Session(engine()) as s:

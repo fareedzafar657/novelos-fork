@@ -26,12 +26,22 @@ Model requests send only the selected text, language direction, speaker context 
 
 ## Reviewing a machine draft
 
+English and Japanese translations through Ollama use language-specific examples
+and hints drawn from the passage. The server replaces verbatim source names
+with unambiguous glossary spellings. It can also reconcile a single compass direction when
+the English source and Japanese output identify the same type of gate,
+tower, bridge or shore. Check **automatic changes** to compare these edits
+with the raw model output. All versions remain drafts until reviewed.
+
 Open **Saved alternatives** and choose **Review and correct draft**.
 Compare each line with the original. Check names, omitted subjects, directions,
 measurements, uncertainty and honorifics. The English and Japanese warnings
 are hints. They can miss errors or flag a valid adaptation.
 
-Edit the translation and choose **Save reviewed alternative**. Confirm your
+Edit the translation and choose **Save reviewed alternative**. The server
+checks the revised text again. Correct outstanding warnings or record why
+the wording is intentional. Editing the draft clears this explanation.
+Confirm your
 review to create a separate manual entry linked by note to the machine draft.
 Only a current, aligned alternative can be selected for a new claim. A model
 draft cannot be cited directly. If the source or language settings changed,

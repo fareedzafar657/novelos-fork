@@ -122,6 +122,27 @@ _NEAREST = text(
 )
 _JSON_NEAREST = text(_NEAREST.text.replace("v.embedding", 'v."values"::text::public.vector'))
 
+# Once coverage is proved for this revision, rank the generation before
+# grouping passages. The top 120 of a superset are exact for a subset only
+# when every winner belongs to that subset. Otherwise repeat the scoped scan.
+_RANK_FIRST = text(
+    f"""
+    WITH winners AS MATERIALIZED (
+        SELECT v.fingerprint,
+               1 - (v.embedding OPERATOR(public.<=>) CAST(:vector AS public.vector)) AS score
+          FROM indexvector v
+         WHERE v.project_id = :pid AND v.generation_id = :gid
+           AND public.vector_dims(v.embedding) = :width
+         ORDER BY score DESC, v.fingerprint LIMIT 120
+    )
+    SELECT w.fingerprint, array_agg(m.id ORDER BY m.id COLLATE "C") AS ids, w.score
+      FROM memory m JOIN winners w ON {_HASH} COLLATE "C" = w.fingerprint COLLATE "C"
+     WHERE {_SCOPE} AND {_EMBED}
+     GROUP BY w.fingerprint, w.score
+     ORDER BY w.score DESC, w.fingerprint
+"""  # noqa: S608
+)
+
 
 def _snapshot(s: Session, params: dict):
     # Sorting row versions otherwise spills to disk with the default 4 MiB
@@ -199,6 +220,7 @@ class _Recent:
     # Keep the last three other searches under the same snapshot and expiry.
     previous: tuple[tuple[bytes, tuple, str], ...] = ()
     candidate_ids: tuple[tuple[bytes, tuple[str, ...]], ...] = ()
+    complete: tuple[str, int] | None = None
 
 
 @dataclass
@@ -209,6 +231,7 @@ class Scope:
     marker: bytes
     recent: _Recent | None = None
     tracked: bool = False
+    quick: bool = False
 
     def unchanged(self, s: Session) -> bool:
         if self.tracked:
@@ -266,7 +289,31 @@ class Scope:
                 s.execute(text("SET LOCAL enable_bitmapscan = off"))
                 s.execute(text("SET LOCAL min_parallel_table_scan_size = '2MB'"))
             with index_pacing.scanning():
-                rows = s.execute(_NEAREST if native else _JSON_NEAREST, params).all()
+                rows = []
+                deadline = time.monotonic() + 1.35 if self.quick else None
+
+                def remaining():
+                    if deadline is None:
+                        return
+                    millis = int((deadline - time.monotonic()) * 1000)
+                    if millis < 1:
+                        raise TimeoutError("Vector scan budget exhausted")
+                    # Only shorten an existing server limit. The savepoint
+                    # restores this setting even when PostgreSQL cancels SQL.
+                    s.execute(text("""
+                        SELECT set_config('statement_timeout',
+                            least(nullif(setting::int, 0), :ms)::text, true)
+                          FROM pg_settings WHERE name = 'statement_timeout'
+                    """), {"ms": millis})
+
+                remaining()
+                if (native and self.tracked and self.count >= 50_000 and recent
+                        and recent.complete == (gid, len(vector)) and recent.expires > time.monotonic()
+                        and _project_view(s, self.params) == recent.view):
+                    rows = s.execute(_RANK_FIRST, {**params, "width": len(vector)}).all()
+                if len(rows) != 120:
+                    remaining()
+                    rows = s.execute(_NEAREST if native else _JSON_NEAREST, params).all()
             read.rollback()
         partial = bool(rows and rows[0].fingerprint is None)
         if partial:
@@ -277,7 +324,8 @@ class Scope:
         coverage = "partial" if partial else "ready"
         if recent and len(scores) <= 256 and all(len(k) <= 128 for k in scores):
             self.recent = replace(recent, vector_key=vector_key, matches=tuple(scores.items()),
-                                  coverage=coverage, previous=history[:3])
+                                  coverage=coverage, previous=history[:3],
+                                  complete=(gid, len(vector)) if native and not partial and len(rows) == 120 else None)
         return scores, coverage
 
     def candidates(self, s: Session, wanted: set[str], scored: dict):

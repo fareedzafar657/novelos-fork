@@ -8,6 +8,7 @@ it("keeps a machine draft separate and requires confirmation for a correction", 
     id: "draft", created_at: new Date().toISOString(), original: "北門", origin: { title: "Guide" },
     source: "ja", target: "en", alternative: "South gate", warnings: ["Direction changed"], stale: false,
     provider: "ollama", model: "fixture", speaker: "", listener: "", note: "",
+    adjustments: ["直 → Nao"], machine_output: "Raw model text",
   };
   const review = vi.spyOn(languages, "review").mockResolvedValue({});
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -17,13 +18,17 @@ it("keeps a machine draft separate and requires confirmation for a correction", 
     <Pair entry={value} url="/language" refresh={refresh} />
   </QueryClientProvider>;
   const { rerender } = render(show(entry));
+  fireEvent.click(screen.getByText(/Check automatic changes/));
+  expect(screen.getByText("Raw model text")).toBeVisible();
   fireEvent.click(screen.getByText("Review and correct draft"));
+  fireEvent.change(screen.getByLabelText(/explain why/), { target: { value: "Earlier explanation" } });
   fireEvent.change(screen.getByLabelText("Reviewed translation"), { target: { value: "North gate" } });
+  expect(screen.getByLabelText(/explain why/)).toHaveValue("");
   fireEvent.click(screen.getByText("Save reviewed alternative"));
   expect(review).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Save reviewed alternative"));
   expect(await screen.findByText(/Saved separately/)).toBeVisible();
-  expect(review).toHaveBeenCalledWith("/language", "draft", "North gate");
+  expect(review).toHaveBeenCalledWith("/language", "draft", "North gate", "");
   expect(refresh).toHaveBeenCalledOnce();
   expect(screen.getByText("South gate")).toBeVisible();
   rerender(show({ ...entry, stale: true }));

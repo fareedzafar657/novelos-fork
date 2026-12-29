@@ -177,6 +177,14 @@ def test_library_translation_requires_specific_receipt_and_studio_grant(client, 
     review_url = url + "/history/" + response.json()["id"] + "/review"
     correction = {"alternative": "After sundown"}
     assert client.post(review_url, json=correction).status_code == 422
+    unsafe = {"alternative": "At noon", "confirmed": True}
+    blocked = client.post(review_url, json=unsafe)
+    assert blocked.status_code == 422 and "qualifier" in blocked.text
+    assert client.post(review_url, json={**unsafe, "reason": "  "}).status_code == 422
+    assert len(client.get(url + "/history").json()) == 1
+    justified = client.post(review_url, json={**unsafe, "alternative": "Once the sun has set",
+                                              "reason": "Temporal order expressed by once."})
+    assert justified.is_success and "expressed by once" in justified.json()["detail"]["note"]
     correction["confirmed"] = True
     reviewed = client.post(review_url, json=correction)
     assert reviewed.is_success, reviewed.text
@@ -203,6 +211,31 @@ def test_translation_quality_hints():
     assert "pronoun" in check("出た。", "She left.", "ja")[0]
     assert "honorific" in check("凪さん", "Nagi", "ja")[0]
     assert "request" in check("凪", '{"passage":"凪"}', "ja")[0]
+    assert "direction" in check("From east to west", "西から東へ", "en")[0]
+    assert "paragraphs" in check("朝\n\n昼", "Morning", "ja")[0]
+    assert "negation" in check("進む。", "Do not advance.", "ja")[0]
+    assert "untranslated" in check("東へ", "東へ", "ja")[0]
+    assert "lantern" in check("A lantern fell", "lanternが落ちた", "en")[0]
+    assert "negation" in check("They left", "出発しません", "en")[0]
+    assert not check("It might rain", "雨が降るかもしれない", "en")
+    assert "island" in check("An island", "小さな船", "en")[0]
+    assert "map" in check("Two maps", "船", "en")[-1]
+    assert not check("A forest and a map", "森と地図", "en")
+    assert "walks or runs" in check("彼は走った", "He walked.", "ja")[0]
+
+
+def test_local_language_constraints_do_not_guess_ambiguous_names():
+    from server.services.localization import Profile, local_translation, matches
+
+    profile = Profile(revision=0, terms=NAMES)
+    text = "佐藤さんは南へ。"
+    hits = matches(profile, [], text, "", "")
+    _, prompt = local_translation(text, "ja", "en", "", "", hits, "ja")
+    assert "Akira" not in prompt and "Rei" not in prompt
+    assert "south" in prompt and "-san" in prompt and text in prompt
+    sample = "The west tower might be 23 kilometers away."
+    _, prompt = local_translation(sample, "en", "ja", "", "", [], "ja")
+    assert "西" in prompt and "かもしれない" in prompt and "キロメートル" in prompt and sample in prompt
 
 
 def test_revoked_translation_draft_is_discarded(client, project, monkeypatch):
@@ -222,3 +255,39 @@ def test_revoked_translation_draft_is_discarded(client, project, monkeypatch):
     result = client.post(url + "/compare", json=data)
     assert result.status_code == 403 and "discarded" in result.text
     assert client.get(url + "/history").json() == []
+
+
+def test_name_and_direction_adjustments_preserve_raw_response(client, project, monkeypatch):
+    url = book(project) + "/language"
+    with Session(engine()) as s:
+        s.add(Connection(provider="ollama", base_url="http://127.0.0.1:55439"))
+        s.commit()
+    configure(client, project["id"], [{"operation": "translation", "provider": "ollama",
+                                       "model": "mock", "manuscript": True, "billing": "local"}])
+    client.put(url, json={"revision": 0, "terms": NAMES}).raise_for_status()
+
+    def translate(route, scope, source, system, prompt):
+        assert "Akira Sato" in prompt
+        return "Akira Satoは東の橋へ向かった。"
+
+    monkeypatch.setattr(llm, "translate", translate)
+    body = {"source": "en", "target": "ja", "revision": 1, "provider": "ollama", "model": "mock",
+            "passage": "Akira Sato went to the west bridge.", "confirmed": True}
+    result = client.post(url + "/compare", json=body)
+    assert result.is_success, result.text
+    entry, = client.get(url + "/history").json()
+    assert entry["machine_output"] == "Akira Satoは東の橋へ向かった。"
+    assert entry["alternative"] == "佐藤明は西の橋へ向かった。"
+    assert entry["original"] == body["passage"] and len(entry["adjustments"]) == 2
+
+
+def test_translation_ambiguity_and_name_boundaries():
+    from server.services.localization import Profile, matches, restore_translation
+
+    profile = Profile(revision=0, terms=NAMES)
+    hits = matches(profile, [], "佐藤", "", "")
+    assert restore_translation("佐藤", "佐藤", hits, "ja", "en", "ja") == ("佐藤", [])
+    for text in ("At the north gate or south gate.", "Go north to the bridge.", "South shore"):
+        assert restore_translation(text, "東門", [], "en", "ja", "ja") == ("東門", [])
+    hits = matches(profile, [], "Akira Sato", "", "")
+    assert restore_translation("Akira Sato", "Akira Satomi", hits, "en", "ja", "ja") == ("Akira Satomi", [])

@@ -230,8 +230,9 @@ function Compare({ url, info, book, rows, refresh }: {
 
 export function Pair({ url, entry: e, refresh }: { url: string; entry: Comparison; refresh: () => void }) {
   const [revision, revise] = useState(e.alternative);
+  const [reason, setReason] = useState("");
   const review = useMutation({
-    mutationFn: () => languages.review(url, e.id, revision),
+    mutationFn: () => languages.review(url, e.id, revision, reason.trim()),
     onSuccess: refresh,
   });
   const remove = useMutation({ mutationFn: () => languages.remove(url, e.id), onSuccess: refresh });
@@ -249,11 +250,22 @@ export function Pair({ url, entry: e, refresh }: { url: string; entry: Compariso
         <p className="whitespace-pre-wrap">{e.alternative}</p></div>
     </div>
     <p>{[e.speaker, e.listener, e.note].filter(Boolean).join(" / ")}</p>
+    {e.machine_output && <details>
+      <summary className="cursor-pointer">Check automatic changes · {e.adjustments?.join(", ")}</summary>
+      <p className="text-muted">Original model output</p>
+      <p className="whitespace-pre-wrap">{e.machine_output}</p>
+    </details>}
     {e.warnings.map((w, i) => <p key={i} className="text-warn">{w}</p>)}
     {e.provider && !e.stale && <details>
       <summary className="cursor-pointer">Review and correct draft</summary>
       <textarea className="w-full rounded-lg border border-rule bg-sheet p-2" aria-label="Reviewed translation"
-        maxLength={60000} value={revision} onChange={event => revise(event.target.value)} />
+        maxLength={60000} value={revision} onChange={event => {
+          revise(event.target.value);
+          setReason("");
+        }} />
+      <label className="block">If a warning still applies, explain why the wording is intentional
+        <input className={inputClass} maxLength={180} value={reason} onChange={event => setReason(event.target.value)} />
+      </label>
       <Button variant="secondary" disabled={!revision.trim() || review.isPending || review.isSuccess}
         onClick={() => {
           if (confirm("Have you checked this translation against the original and reviewed all warnings?")) review.mutate();

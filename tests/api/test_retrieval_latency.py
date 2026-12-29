@@ -107,7 +107,9 @@ def measure_sql():
 
     def before(conn, cursor, statement, params, context, many):
         compiled = context.compiled
-        if compiled is not None and compiled.statement is pg_candidates._NEAREST:
+        if compiled is not None and any(compiled.statement is q for q in (
+            pg_candidates._NEAREST, pg_candidates._RANK_FIRST,
+        )):
             context.phase = "nearest"
         elif compiled is not None and any(compiled.statement is probe for probe in (
             pg_candidates._PRESENT, pg_candidates._HAS_VECTORS, pg_candidates._PRESENT_FALLBACK,
