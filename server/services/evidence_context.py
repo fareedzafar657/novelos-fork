@@ -162,7 +162,8 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     memory = {d.key: d for d in docs}
     path = sufficiency.trace_path(q.query, claims)
     required = path.keys if path else ()
-    ordered = dict.fromkeys((*required, *retrieval.ordered(scores)))
+    priority = required or retrieval.memory_path(q.query, docs)
+    ordered = dict.fromkeys((*priority, *retrieval.ordered(scores)))
     for key in list(ordered)[:12]:
         if key in memory:
             d = memory[key]

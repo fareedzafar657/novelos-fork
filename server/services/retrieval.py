@@ -233,6 +233,33 @@ def ordered(scores: dict[str, float]) -> list[str]:
     return sorted(scores, key=lambda k: (-scores[k], k))[:120]
 
 
+# Recognize one explicitly labelled relationship per note. These edges
+# affect ordering only and are never added to the canon claim projection.
+_NOTE = re.compile(
+    r"(?P<name>[^()\n:]{1,160}?)(?: \(also called (?P<alias>[^()\n:]{1,160})\))?"
+    r"(?: [—–·-] (?P<label>[^:\n]{1,80}): |['’]s (?P<field>[^:\n]{1,80}?) is )"
+    r"(?P<value>[^.!?\n]{1,200})\.?", re.IGNORECASE,
+)
+
+
+def memory_path(query: str, docs: list[Document]) -> tuple[str, ...]:
+    """Promote only complete, unambiguous chains of eligible memory facts."""
+    if not sufficiency.multi_hop(query):
+        return ()
+    edges = {}
+    for doc in docs:
+        if doc.kind != "memory" or doc.status != "fact" or len(doc.body) > 650:
+            continue
+        match = _NOTE.fullmatch(doc.body.strip())
+        if match:
+            aliases = (match["alias"],) if match["alias"] else ()
+            edges[doc.key] = sufficiency.Claim(
+                match["name"], match["label"] or match["field"], aliases, True, match["value"]
+            )
+    path = sufficiency.trace_path(query, edges)
+    return path.keys if path else ()
+
+
 def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "",
          trace: dict | None = None, corpus_size: int | None = None, path: tuple[str, ...] = ()) -> list[dict]:
     query = expanded or q.query
@@ -427,8 +454,15 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
             raise HTTPException(409, "Search scope changed. Run the search again.")
     effective = q.model_copy(update={"mode": "lexical"}) if fallback and q.mode == "hybrid" else q
     total = None
+    # A paraphrase can omit an entire field ("born" -> "birthplace").
+    # Keep its downstream rows in the scoped PostgreSQL candidate set.
+    wanted: set[str] = set()
+    if (lexical_params or scope) and effective.mode != "vector":
+        wanted = tokens(expanded)
+        if sufficiency.multi_hop(q.query):
+            wanted.update(tokens(sufficiency.lookup(q.query)))
     if lexical_params:
-        count, rows = pg_candidates.lexical_search(s, lexical_params, tokens(expanded))
+        count, rows = pg_candidates.lexical_search(s, lexical_params, wanted)
         if not count:
             raise HTTPException(409, "Search scope changed. Run the search again.")
         total = len(docs) + count
@@ -436,15 +470,16 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
             docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
     elif scope:
         total = len(docs) + scope.count
-        wanted = tokens(expanded) if effective.mode != "vector" else set()
         for key, body, kind, chapter in scope.candidates(s, wanted, scores):
             docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
         if not scope.unchanged(s):
             raise HTTPException(409, "Search scope changed. Run the search again.")
     claims = {d.key: d.claim for d in docs if d.claim}
     path = sufficiency.trace_path(q.query, claims)
-    hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total,
-                path=path.keys if path else ())
+    priority = path.keys if path else ()
+    if not priority and effective.mode != "vector" and q.kind != "library":
+        priority = memory_path(q.query, docs)
+    hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total, path=priority)
     cited = {h["id"] for h in hits if h["kind"] == "library" and h["locator"]}
     decision = sufficiency.assess(q.query, claims, cited, path=path)
     return {"sufficiency": decision, "hits": hits, "ambiguity": [],

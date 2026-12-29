@@ -6,15 +6,45 @@ from dataclasses import dataclass
 from .release_review import norm
 
 
+# Each rule must consume the whole question. The captured name still has
+# to match a known subject or alias, including any dates or negation in it.
+_QUESTIONS = (
+    ("who owns ", "", "owner"),
+    ("to whom does ", " belong", "owner"),
+    ("who does ", " belong to", "owner"),
+    ("who pilots ", "", "pilot"),
+    ("who steers ", "", "pilot"),
+    ("who leads ", "", "leader"),
+    ("who is in command of ", "", "leader"),
+    ("who built ", "", "builder"),
+    ("who founded ", "", "founder"),
+    ("where was ", " born", "birthplace"),
+    ("which town is ", " a native of", "birthplace"),
+    ("what color is ", "", "color"),
+    ("what colour is ", "", "color"),
+    ("how many people live in ", "", "population"),
+    ("how many inhabitants does ", " have", "population"),
+    ("how much does entry to ", " cost", "fee"),
+    ("how much does it cost to enter ", "", "fee"),
+    ("how high is ", "", "height"),
+    ("how tall is ", "", "height"),
+    ("how deep is ", "", "depth"),
+    ("what is ", " made of", "material"),
+    ("what is ", " made from", "material"),
+    ("when does ", " open", "opening"),
+)
+
+
 def lookup(query: str) -> str:
     """Translate complete, positive question forms to explicit field lookups."""
-    question = norm(query).removesuffix("?").strip().replace("’", "'")
-    for verb, field in (("owns", "owner"), ("pilots", "pilot"), ("leads", "leader")):
-        prefix = f"who {verb} "
-        if question.startswith(prefix):
-            return f"{field} of " + question[len(prefix):]
-    if question.startswith("where was ") and question.endswith(" born"):
-        return "birthplace of " + question[10:-5]
+    question = norm(query).removesuffix("?").removesuffix(".").strip().replace("’", "'")
+    if question.startswith("describe the ") and " of " in question:
+        return question.removeprefix("describe the ")
+    for prefix, suffix, field in _QUESTIONS:
+        if question.startswith(prefix) and question.endswith(suffix):
+            name = question.removeprefix(prefix).removesuffix(suffix)
+            if name:
+                return f"{field} of {name}"
     return question
 
 
@@ -28,13 +58,18 @@ class Claim:
 
     def matches(self, query: str) -> bool:
         """Recognize single field lookups without dropping negation, dates or extra clauses."""
-        question = lookup(query)
+        return self.matches_lookup(lookup(query))
+
+    def matches_lookup(self, question: str) -> bool:
         field = norm(self.attribute)
         for label in (self.subject, *self.aliases):
             name = norm(label).replace("’", "'")
             if not name or not field:
                 continue
             forms = {f"{name} {field}", f"{name}'s {field}", f"{field} of {name}", f"the {field} of {name}"}
+            # Keep literal names such as "The Crossing" in the candidate
+            # set too. Multiple matching records still require clarification.
+            forms.update((f"{field} of the {name}", f"the {field} of the {name}"))
             if question in forms or question in {f"{name}の{field}", f"{name}の{field}は"}:
                 return True
             for prefix in ("what is ", "who is "):
@@ -70,6 +105,11 @@ def _fields(question: str) -> list[str]:
         return question.removesuffix("は").split("の")
     *outer, inner = question.split(" of ")
     return [*inner.split("'s "), *(field.removeprefix("the ") for field in reversed(outer))]
+
+
+def multi_hop(query: str) -> bool:
+    question = lookup(query)
+    return question.startswith("who studied under a student of ") or 3 <= len(_fields(question)) <= 4
 
 
 def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
@@ -118,6 +158,13 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
             for alias in item.aliases:
                 names[norm(alias)].add(subject)
 
+    # Resolve an optional article only on the question's root, never on
+    # stored values. A literal "The ..." can name a different entity.
+    if not incoming and start.startswith("the ") and start[4:] in names:
+        if start in names and names[start] != names[start[4:]]:
+            return Path(ambiguous=True)
+        if start not in names:
+            start = start[4:]
     current = start
     visited: set[str] = set()
     keys = []
@@ -186,7 +233,8 @@ def assess(query: str, claims: dict[str, Claim], packed: set[str], *, path: Path
             return abstain("The results omit a required citation. Increase the evidence budget.")
         return {"decision": "supported", "id": path.keys[-1], "path": list(path.keys), "answer": path.answer,
                 "reason": "Each step has a direct citation. Only the requested field is supported."}
-    matches = [key for key, item in claims.items() if item.matches(query)]
+    question = lookup(query)
+    matches = [key for key, item in claims.items() if item.matches_lookup(question)]
     if len(matches) > 1:
         return clarify()
     if not matches:
