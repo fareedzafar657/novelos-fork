@@ -17,10 +17,18 @@ function renderWith(run: unknown) {
   return render(<QueryClientProvider client={qc}><FirstRunImport onSample={() => {}} sampling={false} /></QueryClientProvider>);
 }
 
+function chooseManuscript(container: HTMLElement) {
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const file = new File(["x"], "book.txt", { type: "text/plain" });
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(transferApi.preview).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Preview as manuscript" }));
+  return file;
+}
+
 async function startAFailingImport() {
   const { container } = renderWith({ id: "r1", status: "failed", error: "disk full", output: {} });
-  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-  fireEvent.change(input, { target: { files: [new File(["x"], "book.txt", { type: "text/plain" })] } });
+  chooseManuscript(container);
   await screen.findByRole("button", { name: /Import 1 chapter/ });
   fireEvent.click(screen.getByRole("button", { name: /Import 1 chapter/ }));
   await screen.findByText("disk full");
@@ -50,8 +58,7 @@ test("Retry removes the failed book and starts the same file again", async () =>
 
 test("a finished import with no errors opens the book", async () => {
   const { container } = renderWith({ id: "r1", status: "done", output: { chapters: 1, errors: [] } });
-  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-  fireEvent.change(input, { target: { files: [new File(["x"], "book.txt", { type: "text/plain" })] } });
+  chooseManuscript(container);
   await screen.findByRole("button", { name: /Import 1 chapter/ });
   fireEvent.click(screen.getByRole("button", { name: /Import 1 chapter/ }));
   await waitFor(() => expect(transferApi.importRun).toHaveBeenCalled());
@@ -59,8 +66,7 @@ test("a finished import with no errors opens the book", async () => {
 
 test("saving inferred facts needs an explicit choice on the import preview", async () => {
   const { container } = renderWith({ id: "r1", status: "running", output: {} });
-  const file = new File(["x"], "book.txt", { type: "text/plain" });
-  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const file = chooseManuscript(container);
   const consent = await screen.findByRole("checkbox", { name: /Save AI-inferred story facts/ });
   expect(consent).not.toBeChecked();
   fireEvent.click(consent);

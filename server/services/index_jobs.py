@@ -201,7 +201,7 @@ def staging_batches(expected: set[str], existing: set[str], reuse: set[str], dim
             size = 1 if action == "encode" else limit
             yield action, pending[offset:offset + size], delay
             offset += size
-            if action == "copy" and offset < len(pending):
+            if action in ("copy", "delete") and offset < len(pending):
                 # The previous transaction has committed and the normal yield
                 # has elapsed. Recheck pressure before sizing the next batch.
                 index_pacing.pause_for_search()

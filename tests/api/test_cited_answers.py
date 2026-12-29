@@ -126,6 +126,26 @@ def test_strict_citation_alignment():
         assert not cited_answers.faithful(json.dumps({**draft, "steps": bad_steps}), answer)
 
 
+def test_generation_preserves_resolved_path_even_when_handles_sort_backwards(monkeypatch):
+    answer = {"answer": "West", "steps": [
+        dict(subject="Jet", attribute="mentor", value="Fern", claim="z"),
+        dict(subject="Fern", attribute="district", value="West", claim="a"),
+    ]}
+    route = llm.Route("ollama", "trial")
+    monkeypatch.setattr(cited_answers.access, "legacy_only", lambda *args: None)
+    monkeypatch.setattr(cited_answers, "_plan", lambda *args: (None, route, "confirmed"))
+    monkeypatch.setattr(llm, "client_for", lambda *args: SimpleNamespace(provider_name="ollama", model="trial"))
+    payloads = []
+
+    def capture(adapter, route, system, user, **kwargs):
+        payloads.append(json.loads(user))
+        return "{}"
+
+    monkeypatch.setattr(llm, "request_text", capture)
+    cited_answers.generate(None, "book", SimpleNamespace(query="Jet’s mentor’s district"), answer, "confirmed")
+    assert payloads == [{"question": "Jet’s mentor’s district", "records": cited_answers.records(answer)}]
+
+
 def test_response_format_is_local_to_the_citation_client(monkeypatch):
     monkeypatch.setenv("NOVEL_OS_LLM", "ollama")
     sent = []

@@ -26,7 +26,7 @@ def scanning():
 
 
 def pause_for_search() -> bool | None:
-    """Wait between copy batches. Return None if idle, False on timeout."""
+    """Wait between reuse or cleanup batches. Return None if idle, False on timeout."""
     with _guard:
         if not _readers:
             return None

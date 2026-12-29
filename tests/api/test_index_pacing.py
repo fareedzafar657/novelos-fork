@@ -42,7 +42,7 @@ def test_copy_pause_times_out_under_continuous_search():
         assert index_pacing.limits(1024) == (4, 0.100)
 
 
-def test_pause_only_between_reuse_batches(monkeypatch):
+def test_pause_between_reuse_batches(monkeypatch):
     calls = []
     monkeypatch.setattr(index_pacing, "pause_for_search", lambda: calls.append(True))
     reuse = {str(i) for i in range(33)}
@@ -54,6 +54,16 @@ def test_pause_only_between_reuse_batches(monkeypatch):
     assert calls == [True]
     assert [action for action, _, _ in batches] == ["encode"]
     assert calls == [True]
+
+
+def test_stale_vector_cleanup_yields_to_search_without_delaying_encoding(monkeypatch):
+    calls = []
+    monkeypatch.setattr(index_pacing, "pause_for_search", lambda: calls.append(True))
+    stale = {str(i) for i in range(65)}
+    batches = list(index_jobs.staging_batches({"new", "more"}, stale, set(), 1024))
+    assert [len(batch) for action, batch, _ in batches if action == "delete"] == [32, 32, 1]
+    assert [action for action, _, _ in batches[-2:]] == ["encode", "encode"]
+    assert len(calls) == 2
 
 
 def test_dynamic_batches_and_reader_cleanup():
