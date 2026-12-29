@@ -1,6 +1,7 @@
 """Closed-form canon answers. Never display model text or model-supplied locators."""
 
 import json
+from copy import deepcopy
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -19,7 +20,7 @@ attribute, value and cite exactly. Never combine records or swap their fields.
 For a reverse student_of question copy the last learner's subject instead.
 No explanation, translation, new facts or punctuation. If unsupported return empty steps."""
 
-# Constrain syntax only. The model must still supply each value and handle.
+# Immutable base schema. Each request adds its own evidence vocabulary.
 _FIELDS = ("subject", "attribute", "value", "cite")
 _STEP = {"type": "object", "additionalProperties": False, "required": list(_FIELDS),
          "properties": {key: {"type": "string"} for key in _FIELDS}}
@@ -28,6 +29,16 @@ FORMAT = {"type": "json_schema", "json_schema": {
     "schema": {"type": "object", "additionalProperties": False, "required": ["answer", "steps"],
                "properties": {"steps": {"type": "array", "items": _STEP}, "answer": {"type": "string"}}},
 }}
+
+
+def evidence_format(rows: list[dict]) -> dict:
+    fmt = deepcopy(FORMAT)
+    props = fmt["json_schema"]["schema"]["properties"]
+    for field, spec in props["steps"]["items"]["properties"].items():
+        spec["enum"] = sorted({r[field] for r in rows})
+    props["steps"]["maxItems"] = len(rows)
+    props["answer"]["enum"] = sorted({r[key] for r in rows for key in ("subject", "value")} | {""})
+    return fmt
 
 
 def compose(pack: dict, facts: dict) -> dict | None:
@@ -146,7 +157,9 @@ def generate(s: Session, pid: str, inquiry, answer: dict, confirmation: str) -> 
         client = llm.client_for(route, 2048)
         if client.provider_name != "ollama" or client.model != route.model:
             raise HTTPException(409, "Research route changed.")
-        client.response_format = FORMAT
+        # Bound the output vocabulary to supplied evidence, without telling
+        # the model which record answers the question or in what order.
+        client.response_format = evidence_format(records(answer))
         client.temperature = 0
         return llm.request_text(client, route, SYSTEM, payload, agent=agent, task="chat")
     except dispatch.Denied as exc:

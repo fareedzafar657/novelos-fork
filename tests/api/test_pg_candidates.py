@@ -317,6 +317,21 @@ def test_shortlist_expiry_generation_and_edit_during_warm_lookup(client, large, 
         entry = info[pg_candidates._SLOT]
         scope = pg_candidates.scope(s, pid, "", None)
         assert scope.recent is entry
+        assert scope.tracked and entry.candidate_ids
+        with monkeypatch.context() as local:
+            local.setattr(pg_candidates, "_terms", lambda *args: pytest.fail("unexpected lexical rescan"))
+            assert retrieval.search(s, pid, q)["hits"]
+        assert list(scope.candidates(s, {"unrelated"}, {})) == []
+        gid = retrieval.active(s, pid, "memory").id
+        first = scope.nearest(s, gid, [1, 0, 0])
+        for i in range(1, 4):
+            scope.nearest(s, gid, [1, i, 0])
+        assert len(scope.recent.previous) == 3
+        before = scope.recent
+        assert scope.nearest(s, gid, [1, 0, 0]) == first
+        assert scope.recent is before
+        assert scope.unchanged(s)
+        assert pg_candidates.scope(s, pid, "", None).recent.previous == before.previous
         assert scope.nearest(s, "different-generation", [1.0, 0.0, 0.0]) == ({}, "awaiting refresh")
         info[pg_candidates._SLOT] = replace(entry, expires=0)
         assert pg_candidates.scope(s, pid, "", None).recent.matches == ()

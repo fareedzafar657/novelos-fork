@@ -163,6 +163,26 @@ observed batch sizes and rows per second during each search window, plus
 p95 across the 102 warm requests. A batch counts after its post-commit delay.
 Require a successful exit and the final summary before using these results.
 
+#### Optional larger test cache
+
+To investigate repeated stalls on large vector scans, compare the standard
+configuration with the override below. It reserves 1 GiB for PostgreSQL
+shared buffers and allows 256 MiB of dynamic shared memory. Check available
+Docker and host memory first. Use an initialized test service with no active
+tests. Switching profiles recreates only the test container and retains its
+volume. The development service stays untouched.
+
+```sh
+docker compose -p novelos-database -f compose.database.yaml -f compose.database.large-test.yaml up -d --no-deps --wait test
+python -m scripts.docker_db indexing
+docker compose -p novelos-database -f compose.database.yaml up -d --no-deps --wait test
+```
+
+Run the last command even if the drill fails. Compare the same workload
+across profiles. Report initial requests separately, then split warm
+requests into changed vectors (odd steps) and repeats (even steps).
+A larger cache can increase cold-start time and host memory pressure.
+
 This measures reuse during foreground activity. It excludes provider calls,
 initial queue time and final validation. The fixed 256-vector upsert stress
 test in the latency matrix remains separate. The two workloads have different

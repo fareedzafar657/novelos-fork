@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "@/lib/api";
 import { evidenceApi, type EvidencePack, type Inquiry, type Issue, type SelectionRef } from "@/lib/api/evidence";
 import { CanonSupport, SupportLabel } from "./canon-support";
 
@@ -41,6 +42,7 @@ function Finding({ issue, submit, busy }: { issue: Issue; submit: (value: Ruling
 }
 
 type Props = {
+  initialQuestion?: string; initialChapter?: number;
   id: string; anchor?: SelectionRef; stale?: boolean; close?: () => void;
   mark?: (enabled: boolean) => void;
 };
@@ -49,10 +51,10 @@ export function EvidenceDrawer(props: Props) {
   return <BookEvidence key={props.id} {...props} />;
 }
 
-function BookEvidence({ id, anchor, stale, close, mark }: Props) {
-  const [question, setQuestion] = useState(anchor?.quote.slice(0, 600) ?? "");
+function BookEvidence({ id, initialQuestion, initialChapter, anchor, stale, close, mark }: Props) {
+  const [question, setQuestion] = useState(initialQuestion ?? anchor?.quote.slice(0, 600) ?? "");
   const [candidate, setCandidate] = useState("");
-  const [chapter, setChapter] = useState("");
+  const [chapter, setChapter] = useState(initialChapter?.toString() ?? "");
   const [branch, setBranch] = useState("main");
   const [perspective, setPerspective] = useState("narrator");
   const [answer, setAnswer] = useState<{ pack: EvidencePack; inquiry: Inquiry }>();
@@ -90,7 +92,19 @@ function BookEvidence({ id, anchor, stale, close, mark }: Props) {
     } catch (e) {
       if (token !== request.current) return;
       setAnswer(undefined);
-      setError(String(e));
+      if (confirmation && e instanceof ApiError && e.status === 422) {
+        // A rejected draft never becomes evidence. Recheck the current book
+        // and permissions without dispatching another generation request.
+        try {
+          const fresh = await evidenceApi.ask(id, inquiry);
+          if (token !== request.current) return;
+          setAnswer({ pack: fresh, inquiry });
+          setTab(fresh.sufficiency.decision === "supported" ? "Canon" : tabs[3]);
+          setError("Model draft withheld. Showing the latest evidence check.");
+        } catch (refreshError) {
+          if (token === request.current) setError(String(refreshError));
+        }
+      } else setError(String(e));
     } finally { if (token === request.current) setBusy(false); }
   }
 

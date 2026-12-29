@@ -128,8 +128,8 @@ def test_strict_citation_alignment():
 
 def test_generation_preserves_resolved_path_even_when_handles_sort_backwards(monkeypatch):
     answer = {"answer": "West", "steps": [
-        dict(subject="Jet", attribute="mentor", value="Fern", claim="z"),
-        dict(subject="Fern", attribute="district", value="West", claim="a"),
+        {"subject": "Jet", "attribute": "mentor", "value": "Fern", "claim": "z"},
+        {"subject": "Fern", "attribute": "district", "value": "West", "claim": "a"},
     ]}
     route = llm.Route("ollama", "trial")
     monkeypatch.setattr(cited_answers.access, "legacy_only", lambda *args: None)
@@ -166,3 +166,14 @@ def test_response_format_is_local_to_the_citation_client(monkeypatch):
     assert set(step["required"]) == {"subject", "attribute", "value", "cite"}
     assert step["properties"]["cite"] == {"type": "string"}
     assert "response_format" not in sent[1]
+
+
+def test_generation_vocabulary_is_per_request_and_keeps_decoys():
+    rows = [{"subject": "Cove", "attribute": "pilot", "value": "Ari", "cite": "abc"},
+            {"subject": "Ari", "attribute": "home", "value": "Reef", "cite": "xyz"}]
+    fmt = cited_answers.evidence_format(rows)
+    fields = fmt["json_schema"]["schema"]["properties"]
+    assert fields["answer"]["enum"] == ["", "Ari", "Cove", "Reef"]
+    assert fields["steps"]["items"]["properties"]["cite"]["enum"] == ["abc", "xyz"]
+    assert "xyz" not in str(cited_answers.evidence_format(rows[:1]))
+    assert "enum" not in str(cited_answers.FORMAT)

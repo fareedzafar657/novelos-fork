@@ -12,6 +12,22 @@ In **Write** or **Revise**, select a unique passage of up to 2,000 characters in
 - The default view is for the author. Protected scenes use existing disclosure grants, story time, reveal position and viewpoint. A chapter cutoff, alternate branch or character perspective restricts the search to eligible story context. Unrestricted library and continuity details stay out of those views.
 - Search uses local keyword ranking and alias resolution with no model call. The evidence budget is 16,000 UTF-8 bytes across rules, cards and findings. Mandatory rule overflow stops the check. The panel shows up to 12 matching groups, eight accounts per view and eight findings. A short preview can omit text beyond 600 characters.
 
+## Questions in the Writers’ Room
+
+In a linked book, address a question ending in `?` or `？` to the Researcher
+alone, or use the `canon:` prefix. Review the prefilled text and chapter
+cutoff, then choose **Check evidence**. The room retains your question.
+The evidence stays in the review panel. This path starts no chat run.
+
+Try “Who pilots Juniper Raft?” or “Where was the pilot of Juniper Raft born?”
+The lookup requires explicit pilot and birthplace fields. An owner cannot
+substitute for a pilot. Missing links and extra conditions can leave a
+question unanswered.
+
+For open discussion, write `@Researcher general:` followed by your request.
+General chat, messages to multiple agents and unlinked books use the normal
+agent workflow. Treat these replies as unverified.
+
 ## Answers and citations
 
 **Check evidence** builds a local answer for supported canon lookups. The
@@ -46,11 +62,15 @@ not pass through this validator.
 
 The citation request uses temperature zero and asks Ollama for structured
 JSON. Use a local server that supports JSON schemas on chat completions.
-The schema specifies field names and types. It supplies no expected answer
-or valid citation IDs. The server independently checks every returned field
-and withholds the whole draft on a mismatch. If the model or server cannot
-complete the request, the original record answer remains available by
-checking evidence again. Other chats keep their normal output format.
+Each request restricts fields to values and citation handles in the supplied
+records. The model must assemble the steps and select a subject or value,
+or return an empty answer. This measures constrained generation. Compare
+its acceptance rate separately from older syntax-only runs.
+
+The server independently checks the complete result. When a draft fails
+validation, the drawer requests fresh evidence without calling the model
+again. If permissions changed or the recheck fails, no old answer is reused.
+Other chats keep their normal output format.
 
 With the [Docker test database](DOCKER.md) already running, start a separate
 local Ollama container for this optional drill. The initial pull needs internet

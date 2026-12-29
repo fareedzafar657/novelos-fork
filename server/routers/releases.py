@@ -117,6 +117,8 @@ def propose(uid: str, body: rr.Proposal, s: Session = Depends(get_session)):
         if (not trans or trans.scope != scope or trans.receipt_id != body.receipt
                 or not body.unit or trans.detail["origin"].get("unit") != body.unit):
             raise HTTPException(422, "Select an aligned translation for this unit.")
+        if trans.detail.get("provider"):
+            raise HTTPException(409, "Check the machine draft against the original and save a manual alternative first.")
         if trans.detail["profile_revision"] != localization.profile(s, scope).revision:
             raise HTTPException(409, "Recheck this translation against current language preferences.")
         ref = trans.detail["reference"]

@@ -24,6 +24,19 @@ Configure a connection, then open **Settings → Permissions and spending**. Cho
 
 Model requests send only the selected text, language direction, speaker context and matching glossary data. Check the displayed route before confirming. Each request goes through spending controls. There is no automatic fallback. Manual comparison and lookup require no model. The input and alternative limits are 60,000 characters each. Model generation is capped at 8,192 output tokens. Split long chapters into passages and check for incomplete output.
 
+## Reviewing a machine draft
+
+Open **Saved alternatives** and choose **Review and correct draft**.
+Compare each line with the original. Check names, omitted subjects, directions,
+measurements, uncertainty and honorifics. The English and Japanese warnings
+are hints. They can miss errors or flag a valid adaptation.
+
+Edit the translation and choose **Save reviewed alternative**. Confirm your
+review to create a separate manual entry linked by note to the machine draft.
+Only a current, aligned alternative can be selected for a new claim. A model
+draft cannot be cited directly. If the source or language settings changed,
+compare the current version first. Review does not publish a claim.
+
 ## Recovery
 
 The language tables are local workspace data. They participate in encrypted workspace backups and stay out of portable book exports. Recycled projects and chapters hide their comparisons until restored. Permanent purge deletes dependent data. Removing a receipt removes comparisons that rely on it as either original or reference. An author can remove an individual comparison permanently.

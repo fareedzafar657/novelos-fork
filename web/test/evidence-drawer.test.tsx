@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { ApiError } from "@/lib/api";
 import { EvidenceDrawer } from "@/components/research/evidence-drawer";
 import { evidenceApi, type EvidencePack } from "@/lib/api/evidence";
 
@@ -33,6 +34,29 @@ it("opens the selected source and discards a delayed generation on book switch",
   rerender(<EvidenceDrawer id="two" />);
   await act(async () => finish(pack));
   expect(screen.queryByText("Answer · pine")).toBeNull();
+  confirm.mockRestore();
+});
+
+it("rechecks the current records after rejecting a draft without another generation", async () => {
+  const pack: EvidencePack = {
+    scope: "Author comparison", rules: [], gaps: [], findings: [], ambiguity: [], cards: [],
+    cited_answer: { method: "record", answer: "original", steps: [] },
+    generation: { model: "tiny", confirmation: "bound" },
+    sufficiency: { decision: "supported", id: "a", reason: "Originally available" },
+  };
+  vi.mocked(evidenceApi.ask).mockResolvedValueOnce(pack).mockResolvedValueOnce({
+    ...pack, generation: undefined, cited_answer: undefined, sufficiency: { decision: "abstain", reason: "Source removed" },
+  });
+  vi.mocked(evidenceApi.generate).mockClear().mockRejectedValueOnce(new ApiError(422, "unsafe draft"));
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+  render(<EvidenceDrawer id="check" />);
+  fireEvent.change(screen.getByLabelText("Evidence question"), { target: { value: "Gate pilot" } });
+  fireEvent.click(screen.getByText("Check evidence"));
+  fireEvent.click(await screen.findByText("Generate with tiny"));
+  expect(await screen.findByText(/Model draft withheld/)).toBeVisible();
+  expect(screen.getByText(/Source removed/)).toBeVisible();
+  expect(screen.queryByText(/unsafe draft|Generate with tiny/)).toBeNull();
+  expect(evidenceApi.generate).toHaveBeenCalledTimes(1);
   confirm.mockRestore();
 });
 

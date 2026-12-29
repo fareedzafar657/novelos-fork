@@ -31,6 +31,7 @@ from ..models import (
     Project,
     Run,
     Thread,
+    UniverseMembership,
 )
 from ..models.base import now
 from ..services import access, review_policy, span_origins
@@ -926,15 +927,35 @@ def _handoff(s: Session, project_id: str, thread_id: str | None, src: Agent, tar
 
 # ---- author entry points -------------------------------------------------------------------
 
-def author_message(session: Session, project_id: str, thread: Thread, body: str) -> tuple[Message, list[Run]]:
+def _research_question(agent: Agent, body: str) -> str:
+    """Keep model replies to direct canon questions out of the shared transcript."""
+    if agent.role != "researcher":
+        return ""
+    labels = (agent.name, agent.name.split()[0], agent.role)
+    pattern = "|".join(re.escape(label) for label in labels)
+    query = re.sub(rf"(?:^|(?<=\s))@(?:{pattern})(?!\w)", "", body, flags=re.I).strip(" ,:\t\n")
+    if query.casefold().startswith("general:"):
+        return ""
+    if query.casefold().startswith("canon:"):
+        return query[6:].strip()
+    return query if query.endswith(("?", "？")) else ""
+
+
+def author_message(session: Session, project_id: str, thread: Thread, body: str) -> tuple[Message, list[Run], str]:
     agents = [a for a in ensure_cast(session, project_id) if a.enabled]
     mentioned = parse_mentions(agents, body)
     if mentioned:
         access.legacy_only(session, project_id)
+    question = _research_question(mentioned[0], body) if len(mentioned) == 1 else ""
+    if question and not session.exec(select(UniverseMembership).where(
+            UniverseMembership.project_id == project_id)).first():
+        question = ""
     msg = post(session, project_id, thread.id, "author", body, intent="question" if mentioned else "note",
                recipients=[a.id for a in mentioned])
+    if question:
+        return msg, [], question
     runs = [run_task(project_id, a.id, "chat", thread.chapter, body, thread_id=thread.id, hops=0) for a in mentioned]
-    return msg, runs
+    return msg, runs, ""
 
 
 def _claim_actions(session: Session, message_id: str, *, commit: bool = True) -> bool:

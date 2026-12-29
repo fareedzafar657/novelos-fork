@@ -8,6 +8,7 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, replace
+from itertools import chain
 
 from sqlalchemy import text
 from sqlmodel import Session
@@ -195,6 +196,9 @@ class _Recent:
     vector_key: bytes | None = None
     matches: tuple = ()
     coverage: str = ""
+    # Keep the last three other searches under the same snapshot and expiry.
+    previous: tuple[tuple[bytes, tuple, str], ...] = ()
+    candidate_ids: tuple[tuple[bytes, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -240,9 +244,12 @@ class Scope:
         recent = self.recent
         # scope() verified this entry before encoding. Recheck all versions
         # after candidate selection in unchanged(), including on a cache hit.
-        if (recent and vector_key == recent.vector_key and recent.expires > time.monotonic()
-                and _view(s, self.params) is not None):
-            return dict(recent.matches), recent.coverage
+        history = ()
+        if recent and recent.vector_key is not None and recent.expires > time.monotonic():
+            history = ((recent.vector_key, recent.matches, recent.coverage), *recent.previous)
+            for key, matches, coverage in history:
+                if key == vector_key and _view(s, self.params) is not None:
+                    return dict(matches), coverage
         # Imports can be severely underestimated. Avoid one random index
         # probe per hash and give this sort a bounded memory allowance.
         # Roll back this read-only savepoint to restore the transaction settings.
@@ -269,11 +276,25 @@ class Scope:
         scores = {key: float(score) for _, ids, score in rows[:120] for key in ids}
         coverage = "partial" if partial else "ready"
         if recent and len(scores) <= 256 and all(len(k) <= 128 for k in scores):
-            self.recent = replace(recent, vector_key=vector_key, matches=tuple(scores.items()), coverage=coverage)
+            self.recent = replace(recent, vector_key=vector_key, matches=tuple(scores.items()),
+                                  coverage=coverage, previous=history[:3])
         return scores, coverage
 
     def candidates(self, s: Session, wanted: set[str], scored: dict):
         params = {**self.params, "ids": list(scored)}
+        # Only a trigger-verified project revision can prove the absence
+        # of new lexical hits. Retain IDs only, always reread visible bodies.
+        cache = self.recent if self.tracked and wanted and len(scored) <= 256 else None
+        key = None
+        if cache and cache.expires > time.monotonic():
+            key = hashlib.sha256(json.dumps([sorted(wanted), sorted(scored)]).encode()).digest()
+            for digest, ids in cache.candidate_ids:
+                if key == digest:
+                    params["ids"] = list(ids)
+                    return s.execute(text(f"""
+                        SELECT m.id, m.content, m.kind, m.chapter FROM memory m
+                         WHERE {_SCOPE} AND m.id = ANY(CAST(:ids AS varchar[]))
+                    """), params)  # noqa: S608 - fixed scope, IDs are bound
         clauses = ["m.id = ANY(CAST(:ids AS varchar[]))", *_terms(params, wanted)]
         sql = text(
             f"""
@@ -281,7 +302,14 @@ class Scope:
              WHERE {_SCOPE} AND ({" OR ".join(clauses)})
         """  # noqa: S608
         )
-        return s.execute(sql, params)
+        result = s.execute(sql, params)
+        if cache and key:
+            head = result.fetchmany(257)
+            if len(head) <= 256 and all(len(row[0]) <= 128 for row in head):
+                entry = (key, tuple(row[0] for row in head))
+                self.recent = replace(cache, candidate_ids=(entry, *cache.candidate_ids[:3]))
+            return chain(head, result)
+        return result
 
 
 def _terms(params: dict, wanted: set[str]) -> list[str]:

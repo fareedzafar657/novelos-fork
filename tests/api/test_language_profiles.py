@@ -170,7 +170,55 @@ def test_library_translation_requires_specific_receipt_and_studio_grant(client, 
     response = client.post(url + "/compare", json=request)
     assert response.is_success, response.text
     assert response.json()["detail"]["alternative"] == "After sunset"
+    from test_release_policy import FACT
+    claims = "/api/universes/" + release["universe_id"] + "/evidence/claims"
+    attempted = client.post(claims, json=dict(FACT, **origin, translation=response.json()["id"]))
+    assert attempted.status_code == 409 and "manual alternative" in attempted.text, attempted.text
+    review_url = url + "/history/" + response.json()["id"] + "/review"
+    correction = {"alternative": "After sundown"}
+    assert client.post(review_url, json=correction).status_code == 422
+    correction["confirmed"] = True
+    reviewed = client.post(review_url, json=correction)
+    assert reviewed.is_success, reviewed.text
+    assert not reviewed.json()["detail"]["provider"]
+    assert reviewed.json()["detail"]["alternative"] == "After sundown"
+    assert reviewed.json()["id"] != response.json()["id"]
+    assert client.post(claims, json=dict(FACT, **origin, translation=reviewed.json()["id"])).is_success
     assert client.post(url + "/compare", json=dict(PAIR, passage="朝", alternative="Morning")).status_code == 422
     client.put(url, json={"revision": 0, "research": "de"}).raise_for_status()
     assert client.get(url + "/history").json()[0]["stale"]
     assert client.post(url + "/compare", json=request).status_code == 409
+    assert client.post(review_url, json=correction).status_code == 409
+
+
+def test_translation_quality_hints():
+    from server.services.localization import translation_checks as check
+    assert not check("seventeen meters", "十七メートル", "en")
+    assert not check("１７ kilometers", "17キロメートル", "en")
+    assert "numbers" in check("seventeen meters", "七メートル", "en")[0]
+    assert "direction" in check("South pier", "北港", "en")[0]
+    assert not check("East gate", "東門", "en")
+    assert "commentary" in check("東門", "English translation: East gate", "ja")[0]
+    assert "units" in check("5 meters", "5マイル", "en")[0]
+    assert "pronoun" in check("出た。", "She left.", "ja")[0]
+    assert "honorific" in check("凪さん", "Nagi", "ja")[0]
+    assert "request" in check("凪", '{"passage":"凪"}', "ja")[0]
+
+
+def test_revoked_translation_draft_is_discarded(client, project, monkeypatch):
+    url = book(project) + "/language"
+    with Session(engine()) as s:
+        s.add(Connection(provider="openai", api_key="fake"))
+        s.commit()
+    grant = {"operation": "translation", "provider": "openai", "model": "mock", "manuscript": True, "fixed": 10}
+    configure(client, project["id"], [grant], [LIMIT])
+
+    def revoke(*args):
+        configure(client, project["id"], [], revision=1)
+        return "Do not retain"
+
+    monkeypatch.setattr(llm, "translate", revoke)
+    data = dict(PAIR, passage="草", provider="openai", model="mock", confirmed=True)
+    result = client.post(url + "/compare", json=data)
+    assert result.status_code == 403 and "discarded" in result.text
+    assert client.get(url + "/history").json() == []

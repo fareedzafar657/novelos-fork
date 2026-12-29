@@ -89,3 +89,33 @@ def test_no_partial_answer(unsafe):
                     edges, {"b"} if unsafe == "unpacked" else set(edges))
     assert result["decision"] == "abstain"
     assert set(result) == {"decision", "reason"}
+
+
+def test_explicit_predicates_preserve_roles_and_conditions():
+    claims = {"a": Claim("Brass Lark", "pilot", ("Skiff",), True, "Nur"),
+              "b": Claim("Nur", "birthplace", (), True, "West Arm")}
+    assert assess("Who pilots Skiff?", claims, set(claims))["id"] == "a"
+    assert assess("Where was the pilot of Brass Lark born?", claims, set(claims))["answer"] == "West Arm"
+    for query in ("Who owns Skiff?", "Who pilots Skiff at night?", "Who never pilots Skiff?",
+                  "Where was the owner of Brass Lark born?", "Who pilots Skiff and why?"):
+        assert assess(query, claims, set(claims))["decision"] == "abstain"
+
+
+def test_researcher_questions_in_linked_room(client, project, monkeypatch):
+    from test_universe_membership import OTHER, change
+
+    from server.agents import runtime
+
+    change(client, project, client.post("/api/universes", json=OTHER).json()["id"])
+    pid = project["id"]
+    tid = client.get(f"/api/projects/{pid}/chapters/1/thread").json()["id"]
+    url = f"/api/projects/{pid}/threads/{tid}/messages"
+    monkeypatch.setattr(runtime, "run_task", lambda *args, **kwargs: pytest.fail("unguarded generation"))
+    for question in ("Who owns Skiff?", "舟の持ち主は？", "canon: Skiff owner"):
+        response = client.post(url, json={"body": "@Researcher " + question})
+        assert response.is_success, response.text
+        assert response.json()["runs"] == []
+        assert response.json()["evidence_query"] == question.removeprefix("canon: ")
+    from types import SimpleNamespace
+    monkeypatch.setattr(runtime, "run_task", lambda *args, **kwargs: SimpleNamespace(id="chat"))
+    assert client.post(url, json={"body": "@Researcher general: Ice physics?"}).json()["runs"] == ["chat"]

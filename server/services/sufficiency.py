@@ -6,6 +6,18 @@ from dataclasses import dataclass
 from .release_review import norm
 
 
+def lookup(query: str) -> str:
+    """Translate complete, positive question forms to explicit field lookups."""
+    question = norm(query).removesuffix("?").strip().replace("’", "'")
+    for verb, field in (("owns", "owner"), ("pilots", "pilot"), ("leads", "leader")):
+        prefix = f"who {verb} "
+        if question.startswith(prefix):
+            return f"{field} of " + question[len(prefix):]
+    if question.startswith("where was ") and question.endswith(" born"):
+        return "birthplace of " + question[10:-5]
+    return question
+
+
 @dataclass(frozen=True)
 class Claim:
     subject: str
@@ -16,7 +28,7 @@ class Claim:
 
     def matches(self, query: str) -> bool:
         """Recognize single field lookups without dropping negation, dates or extra clauses."""
-        question = norm(query).removesuffix("?").strip().replace("’", "'")
+        question = lookup(query)
         field = norm(self.attribute)
         for label in (self.subject, *self.aliases):
             name = norm(label).replace("’", "'")
@@ -64,7 +76,7 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
     """Two or three explicit hops. Never infer a relation from co-occurrence."""
     if not claims:
         return None
-    question = norm(query).removesuffix("?").strip().replace("’", "'")
+    question = lookup(query)
     reverse = "who studied under a student of "
     incoming = question.startswith(reverse)
     if incoming:

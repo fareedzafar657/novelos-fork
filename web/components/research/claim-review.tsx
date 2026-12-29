@@ -87,7 +87,7 @@ function Proposal({ uid, claims, submit }: { uid: string; claims: Claim[]; submi
     queryFn: () => languages.units(root + "/language", receipt), gcTime: 0 });
   const history = useQuery({ queryKey: ["evidence", root, "history"], enabled: !!unit,
     queryFn: () => languages.history(root + "/language", 0), gcTime: 0 });
-  const matches = history.data?.filter(t => !t.stale && t.origin.receipt === receipt && t.origin.unit === unit);
+  const matches = history.data?.filter(t => !t.provider && !t.stale && t.origin.receipt === receipt && t.origin.unit === unit);
   return <details className={box}>
     <summary className={summary}>Add a claim</summary>
     <a className="underline" href="/sources">Register library sources</a>

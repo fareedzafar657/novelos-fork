@@ -32,5 +32,7 @@ export const languages = {
   units: (url: string, key: string) => api.get<Unit[]>(url + "/units/" + key),
   compare: (url: string, body: unknown) => api.post(url + "/compare", body),
   history: (url: string, offset: number) => api.get<Comparison[]>(url + "/history?offset=" + offset),
+  review: (url: string, id: string, alternative: string) =>
+    api.post(url + "/history/" + id + "/review", { alternative, confirmed: true }),
   remove: (url: string, key: string) => api.del(url + "/history/" + key),
 };

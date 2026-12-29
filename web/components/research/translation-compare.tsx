@@ -50,7 +50,11 @@ function Desk({ url, scope, info }: { url: string; scope: string; info: Workspac
   const [offset, move] = useState(0);
   const qc = useQueryClient();
   const history = useQuery({ queryKey: [url, "history", offset], queryFn: () => languages.history(url, offset), gcTime: 0 });
-  const refresh = () => { move(0); void qc.invalidateQueries({ queryKey: [url, "history"] }); };
+  const refresh = () => {
+    move(0);
+    void qc.invalidateQueries({ queryKey: [url, "history"] });
+    void qc.invalidateQueries({ queryKey: ["evidence", root, "history"] });
+  };
   return <>
     <Preferences key={info.profile.revision} {...{ url, info }} book={!!book} refresh={refresh} />
     <Compare key={scope} {...{ url, info, book, rows, refresh }} />
@@ -224,7 +228,12 @@ function Compare({ url, info, book, rows, refresh }: {
   </section>;
 }
 
-function Pair({ url, entry: e, refresh }: { url: string; entry: Comparison; refresh: () => void }) {
+export function Pair({ url, entry: e, refresh }: { url: string; entry: Comparison; refresh: () => void }) {
+  const [revision, revise] = useState(e.alternative);
+  const review = useMutation({
+    mutationFn: () => languages.review(url, e.id, revision),
+    onSuccess: refresh,
+  });
   const remove = useMutation({ mutationFn: () => languages.remove(url, e.id), onSuccess: refresh });
   const label = (o: Comparison["origin"]) => [o.title, o.edition, o.revision, o.language, o.creator,
     o.locator, o.position, o.unit, o.box?.join(", "), o.review].filter(v => v != null && v !== "").join(" / ");
@@ -236,10 +245,22 @@ function Pair({ url, entry: e, refresh }: { url: string; entry: Comparison; refr
     <div className={grid}>
       <div><p className="text-muted">{label(e.origin)}</p><p className="whitespace-pre-wrap">{e.original}</p></div>
       <div><p className="text-muted">{e.reference ? label(e.reference) : e.provider ? e.provider + " / " + e.model : "Manual"}</p>
+        {e.provider && <p className="font-semibold">Machine draft only. Check it against the original and save a manual alternative before citing it.</p>}
         <p className="whitespace-pre-wrap">{e.alternative}</p></div>
     </div>
     <p>{[e.speaker, e.listener, e.note].filter(Boolean).join(" / ")}</p>
     {e.warnings.map((w, i) => <p key={i} className="text-warn">{w}</p>)}
+    {e.provider && !e.stale && <details>
+      <summary className="cursor-pointer">Review and correct draft</summary>
+      <textarea className="w-full rounded-lg border border-rule bg-sheet p-2" aria-label="Reviewed translation"
+        maxLength={60000} value={revision} onChange={event => revise(event.target.value)} />
+      <Button variant="secondary" disabled={!revision.trim() || review.isPending || review.isSuccess}
+        onClick={() => {
+          if (confirm("Have you checked this translation against the original and reviewed all warnings?")) review.mutate();
+        }}>Save reviewed alternative</Button>
+      {review.isSuccess && <p role="status">Saved separately. The machine draft is unchanged.</p>}
+      {review.error && <p role="alert">{review.error.message}</p>}
+    </details>}
     <Button variant="ghost" disabled={remove.isPending} onClick={() => {
       if (confirm("Permanently delete this translation alternative?")) remove.mutate();
     }}>Remove alternative</Button>

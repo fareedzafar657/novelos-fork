@@ -120,10 +120,67 @@ QUALIFIERS = (
 )
 
 
+# Conservative review hints. Never silently convert measurements or fill omitted subjects.
+_MEASURES = (
+    (r"\b(?:met(?:er|re)s?|m)\b", "メートル"),
+    (r"\bmiles?\b", "マイル"),
+    (r"\b(?:kilomet(?:er|re)s?|km)\b", "キロメートル"),
+)
+
+
+def _numbers(text: str) -> list[str]:
+    words = ("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+             "fourteen fifteen sixteen seventeen eighteen nineteen").split()
+    digits = "〇一二三四五六七八九"
+    result = []
+    for token in re.findall(r"\d+(?:\.\d+)?|[a-z]+|[〇一二三四五六七八九十百千万]+", text):
+        if token in words:
+            result.append(str(words.index(token)))
+        elif token[0].isdigit():
+            result.append(token)
+        elif token[0] in digits + "十百千万":
+            if "十" in token:
+                tens, _, ones = token.partition("十")
+                if tens in digits and ones in digits and max(len(tens), len(ones)) <= 1:
+                    result.append(str(10 * digits.index(tens or "一") + digits.index(ones or "〇")))
+                    continue
+            result.append("".join(str(digits.index(c)) if c in digits else c for c in token))
+    return result
+
+
+def translation_checks(original: str, alternative: str, source: str) -> list[str]:
+    en, ja = (fold(original), fold(alternative)) if source == "en" else (fold(alternative), fold(original))
+    notes = []
+    if alternative.lstrip().startswith(("{", "[", "```")):
+        notes.append("Check for a copied request or structured output.")
+    if _numbers(en) != _numbers(ja):
+        notes.append("Check changed numbers or number formatting.")
+    en, ja = unicodedata.normalize("NFC", en), unicodedata.normalize("NFC", ja)
+    if any(bool(re.search(rf"\b{direction}(?:ern)?\b", en)) != (symbol in ja)
+           for direction, symbol in (("north", "北"), ("south", "南"), ("east", "東"), ("west", "西"))):
+        notes.append("Check a changed or missing compass direction.")
+    if re.search(r"\b(?:here.s|here is|english|japanese) (?:the |an? )?(?:english |japanese )?translation\b", fold(alternative)):
+        notes.append("Check for added model commentary.")
+    for pattern, unit in _MEASURES:
+        target = ja.replace("キロメートル", "") if unit == "メートル" else ja
+        if bool(re.search(pattern, en)) != (unit in target):
+            notes.append("Check missing or changed measurement units.")
+            break
+    if source == "ja":
+        if re.search(r"\b(?:i|we|he|she|they|you)\b", en) and not re.search("私|僕|俺|彼|あなた|君", ja):
+            notes.append("Check whether the English pronoun assumes an omitted subject.")
+        if re.search("さん|ちゃん|さま|様|先生", ja) and not re.search(r"\b(?:san|chan|sama|sensei|mr|mrs|ms|teacher)\b", en):
+            notes.append("Check how the honorific was translated.")
+    if (source == "en" and not re.search("[ぁ-ヿ一-鿿]", ja)) or (source == "ja" and not re.search("[a-z]", en)):
+        notes.append("Check the target language.")
+    return notes
+
+
 def warnings(original: str, alternative: str, source: str, target: str, hits: list[dict], original_language: str = "ja") -> list[str]:
     notes = []
     a, b = (lang.lower().split("-")[0] for lang in (source, target))
     if {a, b} == {"ja", "en"}:
+        notes.extend(translation_checks(original, alternative, a))
         for name, en, ja in QUALIFIERS:
             before, after = (en, ja) if a == "en" else (ja, en)
             if any(contains(fold(original), fold(x)) for x in before) and not any(

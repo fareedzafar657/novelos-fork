@@ -137,7 +137,7 @@ export const agentsApi = {
   chapterThread: (id: string, n: number) => api.get<Thread>(`${P(id)}/chapters/${n}/thread`),
   messages: (id: string, tid: string) => api.get<Message[]>(`${P(id)}/threads/${tid}/messages`),
   send: (id: string, tid: string, body: string) =>
-    api.post<{ message: Message; runs: string[] }>(`${P(id)}/threads/${tid}/messages`, { body }),
+    api.post<{ message: Message; runs: string[]; evidence_query?: string }>(`${P(id)}/threads/${tid}/messages`, { body }),
   act: (id: string, tid: string, mid: string, action: string) =>
     api.post<{ ok: boolean; runs: string[]; note: string }>(`${P(id)}/threads/${tid}/messages/${mid}/actions/${action}`),
 
