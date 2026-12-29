@@ -20,7 +20,10 @@ export const accessApi = {
     api.put(`${base(id)}/records/${kind}/${item.id}`, { revision, stamp: item.stamp, grant }),
   scene: (id: string, revision: number, cid: string, scene: Scene) =>
     api.put(`${base(id)}/scenes/${cid}`, { revision, scene }),
+  status: (id: string, revision: number, agent_id: string, chapter: number, task: string, thread_id?: string) =>
+    api.post<{ snapshot: string }>(base(id) + "/preview/status",
+      { revision, agent_id, chapter, task, thread_id }),
   preview: (id: string, revision: number, agent_id: string, chapter: number, task: string, thread_id?: string) =>
-    api.post<{ system: string; user: string; revision: number }>(base(id) + "/preview",
+    api.post<{ system: string; user: string; revision: number; snapshot: string }>(base(id) + "/preview",
       { revision, agent_id, chapter, task, thread_id }),
 };

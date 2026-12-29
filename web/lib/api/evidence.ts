@@ -17,6 +17,7 @@ export type Sufficiency =
   | { decision: "supported"; id: string; reason: string; path?: string[]; answer?: string }
   | { decision: "clarify" | "abstain"; reason: string };
 export type EvidencePack = {
+  snapshot?: string;
   generation?: { model: string; confirmation: string } | null;
   cited_answer?: {
     method: "record" | "model"; answer: string;
@@ -28,6 +29,8 @@ export type EvidencePack = {
   cards: {id: string; view: string; title: string; value: string; status: string; reason: string; citations: Citation[]}[];
 };
 export const evidenceApi = {
+  status: (id: string, inquiry: Inquiry) =>
+    api.post<{ snapshot: string }>(`/projects/${id}/evidence/context/status`, inquiry),
   generate: (id: string, inquiry: Inquiry, confirmation: string) =>
     api.post<EvidencePack>(`/projects/${id}/evidence/answer`, { inquiry, confirmation }),
   ask: (id: string, inquiry: Inquiry) => api.post<EvidencePack>(`/projects/${id}/evidence/context`, inquiry),

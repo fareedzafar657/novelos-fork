@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { api } from "@/lib/api";
 import type { Chapter } from "@/lib/api/book";
+import { usePreviewCheck } from "@/lib/use-preview-check";
 import { friendlyError } from "@/lib/errors";
 import type { Writing } from "./mode-switcher";
 
@@ -37,8 +38,8 @@ function initial(review: Review): Plan {
     units: review.seed?.length ? review.seed : [blank("b1")] };
 }
 
-export function PlanReview({ base, revision, ready, chapterId, editor, options, change, onApplied, onActive }: Writing & {
-  base: string; revision: number; ready: boolean; editor: Editor; onActive: (active: boolean) => void;
+export function PlanReview({ id, base, revision, ready, chapterId, editor, options, change, onApplied, onActive }: Writing & {
+  id: string; base: string; revision: number; ready: boolean; editor: Editor; onActive: (active: boolean) => void;
 }) {
   const [review, setReview] = useState<Review>();
   const [plan, setPlan] = useState<Plan>();
@@ -82,6 +83,14 @@ export function PlanReview({ base, revision, ready, chapterId, editor, options, 
     void poll();
     return () => { live = false; clearTimeout(timer); };
   }, [proposal, base]);
+
+  usePreviewCheck(id, reply, async () => {
+    if (!proposal) return false;
+    return (await api.post<{ current: boolean }>(base + "/status", { key: proposal.key })).current;
+  }, () => {
+    setReply(undefined);
+    setError("Director preview is out of date or unavailable. Discard it and review the plan.");
+  });
 
   function edit(patch: Partial<Plan>) {
     if (!plan) return;

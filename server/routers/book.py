@@ -228,6 +228,14 @@ def start_writing(project_id: str, n: int, body: writing_modes.Command, session:
     return writing_modes.start(session, project_id, n, body)
 
 
+@router.post(WRITING + "/status", dependencies=[Depends(private)])
+def writing_status(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+    # Tickets identify immutable proposals. Apply the full permission, revision
+    # and Director/dialogue checks without returning text on a background poll.
+    result = writing_modes.result(session, project_id, n, body)
+    return {"current": result["status"] == "done"}
+
+
 @router.post(WRITING + "/result", dependencies=[Depends(private)])
 def writing_result(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
     return writing_modes.result(session, project_id, n, body)

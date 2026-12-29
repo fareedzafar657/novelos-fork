@@ -112,6 +112,7 @@ export function GenerateImageSheet({
         </div>
 
         <div className="flex flex-col gap-2">
+          {draft.isError && <p role="alert" className="text-sm text-fail">{draft.error.message}</p>}
           <Field label="Prompt" hint="drafted from your book, edit freely">
             <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={7} className="font-prose text-[15px]" />
           </Field>

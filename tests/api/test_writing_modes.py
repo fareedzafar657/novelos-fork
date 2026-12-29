@@ -125,7 +125,10 @@ def test_director_and_revoked_permissions(client, book):
     data = command(ch, "director", scope="chapter", target={"start": 0, "end": len(TEXT)})
     key = request(client, path, data)
     assert wait(client, path, key)["writable"] and "A turn at dawn" in calls[-1]
+    status = client.post(path + "/status", json=key)
+    assert ok(status) == {"current": True} and status.headers["cache-control"] == "no-store"
     ok(client.patch(url + "/agents/" + agent["id"], json={"grants": {"draft": "feedback"}}))
+    assert client.post(path + "/status", json=key).status_code == 403
     assert client.post(path + "/accept", json=key).status_code == 403
     assert client.post(path + "/start", json=data).status_code == 403
     ok(client.post(path + "/discard", json=key))

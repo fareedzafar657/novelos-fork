@@ -8,6 +8,7 @@ import { Field, Input } from "@/components/ui/field";
 import { accessApi, type Grant, type Kind, type Policy, type ReviewItem, type Scene } from "@/lib/api/access";
 import { agentsApi, type Agent } from "@/lib/api/agents";
 import { bk, bookApi } from "@/lib/api/book";
+import { usePreviewCheck } from "@/lib/use-preview-check";
 import { friendlyError } from "@/lib/errors";
 
 const selector = "w-full min-w-0 rounded-lg border border-rule bg-sheet p-2 text-sm";
@@ -105,20 +106,32 @@ function SceneEditor({ id, cid, scene, revision }: { id: string; cid: string; sc
 }
 
 function Preview({ id, revision, agent, chapter }: { id: string; revision: number; agent: string; chapter: number }) {
+  const [warning, warn] = useState("");
   const [task, setTask] = useState("draft");
   const qc = useQueryClient();
   const preview = useMutation({ gcTime: 0,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["p", id, "access"], exact: true }),
     mutationFn: async () => {
-    const thread = task === "chat" ? await agentsApi.chapterThread(id, chapter) : undefined;
-    return accessApi.preview(id, revision, agent, chapter, task, thread?.id);
-  } });
+      const thread = task === "chat" ? await agentsApi.chapterThread(id, chapter) : undefined;
+      const pack = await accessApi.preview(id, revision, agent, chapter, task, thread?.id);
+      return { ...pack, thread: thread?.id };
+    } });
+  usePreviewCheck(id, preview.data, async () => {
+    const status = await accessApi.status(id, revision, agent, chapter, task, preview.data?.thread);
+    return status.snapshot === preview.data?.snapshot;
+  }, () => {
+    preview.reset();
+    warn("Context changed or access could not be verified. Preview context again.");
+  });
   return <div className="space-y-3">
     <select className={selector} aria-label="Preview audience" value={task} disabled={preview.isPending}
-      onChange={e => { preview.reset(); setTask(e.target.value); }}>
+      onChange={e => { preview.reset(); warn(""); setTask(e.target.value); }}>
       <option value="draft">Scene prose</option><option value="plan">Author planning</option><option value="chat">Chapter chat</option>
+      <option value="edit">Editing</option><option value="revise">Revision</option>
+      <option value="check">Continuity check</option><option value="voice">Voice review</option>
     </select>
-    <Button size="sm" disabled={preview.isPending || !agent} onClick={() => preview.mutate()}>Preview context</Button>
+    <Button size="sm" disabled={preview.isPending || !agent} onClick={() => { warn(""); preview.mutate(); }}>Preview context</Button>
+    {warning && <p role="alert">{warning}</p>}
     {preview.isError && <p role="alert">{friendlyError(preview.error)}</p>}
     {preview.data && preview.data.revision === revision && <div aria-label="Approved context" className="space-y-2">
       <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words">{preview.data.user}</pre>

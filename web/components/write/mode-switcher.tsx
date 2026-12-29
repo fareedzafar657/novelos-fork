@@ -9,6 +9,7 @@ import { selectionRange } from "@/lib/span-origins";
 import { PlanReview } from "./plan-review";
 import { api } from "@/lib/api";
 import type { Chapter } from "@/lib/api/book";
+import { usePreviewCheck } from "@/lib/use-preview-check";
 import { friendlyError } from "@/lib/errors";
 
 const commands = {
@@ -88,7 +89,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
     ticket.current = "";
   }, [base]);
 
-  function close() {
+  function resetPreview() {
     generation.current++;
     if (ticket.current) void api.post(base + "/discard", { key: ticket.current }).catch(() => {});
     ticket.current = "";
@@ -97,8 +98,21 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
     setReply(undefined);
     setPending(false);
     setProblem("");
+  }
+
+  function close() {
+    resetPreview();
     setInstruction("");
   }
+
+  usePreviewCheck(id, reply, async () => {
+    const key = ticket.current;
+    if (!key) return false;
+    return (await api.post<{ current: boolean }>(base + "/status", { key })).current;
+  }, () => {
+    resetPreview();
+    setProblem("This writing preview is out of date or unavailable. Request a new preview.");
+  });
 
   async function enter(next: Mode) {
     setBusy(true);
@@ -199,7 +213,7 @@ export function ModeSwitcher({ editor, serialize, text, id, number, revision, re
     </div>
     {!pending && !reply && <Authorship base={base} text={text} chapterId={chapterId} revision={revision}
       ready={ready} editor={editor} onApplied={onApplied} locked={!!guard} />}
-    {mode === "director" && !pending && !reply && <PlanReview base={base} editor={editor} revision={revision}
+    {mode === "director" && !pending && !reply && <PlanReview id={id} base={base} editor={editor} revision={revision}
       ready={ready} chapterId={chapterId} options={options} change={change} onApplied={onApplied} onActive={setPlanned} />}
     {quick && mode !== "manual" && <>
       <p>{mode === "brainstorming" ? "Temporary ideas only. Leaving this mode discards them." :

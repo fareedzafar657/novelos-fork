@@ -1,5 +1,6 @@
 "use client";
 
+import { usePreviewCheck } from "@/lib/use-preview-check";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { evidenceApi, type EvidencePack, type Inquiry, type Issue, type SelectionRef } from "@/lib/api/evidence";
@@ -72,6 +73,16 @@ function BookEvidence({ id, initialQuestion, initialChapter, anchor, stale, clos
     setBusy(false);
     setError("");
   }
+  usePreviewCheck(id, !stale && answer, async () => {
+    if (!answer?.pack.snapshot) return false;
+    const result = await evidenceApi.status(id, answer.inquiry);
+    return result.snapshot === answer.pack.snapshot;
+  }, unavailable => {
+    invalidate();
+    setError(unavailable
+      ? "Could not verify this evidence. Check evidence again before using it."
+      : "Evidence changed. The old results are hidden. Check evidence again.");
+  });
   useEffect(() => { if (anchor) queryInput.current?.focus({ preventScroll: true }); }, [anchor]);
   useEffect(() => {
     mark?.(!!pack?.findings.some(f => !f.decision || f.decision.action === "appeal") && highlight && !stale);

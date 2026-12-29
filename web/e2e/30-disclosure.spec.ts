@@ -24,6 +24,15 @@ test("the owner reviews, previews and revokes a memory without sending a provide
   await preview.click();
   const result = page.getByLabel("Approved context");
   await expect(result).toContainText("A lamp must remain lit");
+  const task = page.getByLabel("Preview audience");
+  for (const value of ["plan", "edit", "revise", "check", "voice", "chat"]) {
+    await task.selectOption(value);
+    await expect(result).toHaveCount(0);
+    await preview.click();
+    await expect(result).toBeVisible();
+    if (value === "plan") await expect(result).not.toContainText("A lamp must remain lit");
+    else await expect(result).toContainText("A lamp must remain lit");
+  }
   await page.getByRole("button", { name: "Revoke access" }).click();
   await expect(result).toHaveCount(0);
   await expect(page.getByText("Private to the studio until approved.")).toBeVisible();

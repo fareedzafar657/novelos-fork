@@ -13,6 +13,7 @@ from ..agents import context
 from ..db import get_session
 from ..models import Chapter, CodexEntry, Disclosure, Memory, Message, Project, ProjectAccess, ResearchTask, Run, Thread
 from ..services import access, retention
+from ..services.release_review import digest
 
 router = APIRouter(prefix="/projects/{pid}/access", tags=["disclosure"])
 
@@ -165,15 +166,17 @@ def set_scene(pid: str, chapter_id: str, body: SetScene, s: Session = Depends(ge
     return _changed(s, p, "scene", chapter_id)
 
 
-@router.post("/preview")
-def preview(pid: str, body: Preview, response: Response, s: Session = Depends(get_session)):
+def _preview(pid: str, body: Preview, response: Response, s: Session, *, disclose: bool):
     response.headers["Cache-Control"] = "no-store"
     p = _get(s, pid)
     if p.revision != body.revision:
         raise HTTPException(409, access.REVOKED)
     agent = access.active_agent(s, pid, body.agent_id)
     pack = context.build(s, pid, agent, body.task, body.chapter, body.instruction, thread_id=body.thread_id)
-    access.lock(s, p, body.revision)
+    if disclose:
+        access.lock(s, p, body.revision)
+    elif _get(s, pid).revision != body.revision:
+        raise HTTPException(409, access.REVOKED)
     access.active_agent(s, pid, body.agent_id)
     for key in pack.resources:
         kind, rid = key.split(":", 1)
@@ -181,6 +184,20 @@ def preview(pid: str, body: Preview, response: Response, s: Session = Depends(ge
         s.refresh(row)
         if p.rules[key]["stamp"] != access.stamp(row):
             raise HTTPException(409, access.REVOKED)
+    snapshot = digest([pid, body.model_dump(mode="json"), pack.system, pack.user, pack.resources])
+    if not disclose:
+        return {"snapshot": snapshot}
     access.record(s, p, "preview." + body.task, "agent:" + body.agent_id, pack.resources)
     s.commit()
-    return {"system": pack.system, "user": pack.user, "revision": body.revision, "resources": pack.resources}
+    return {"system": pack.system, "user": pack.user, "revision": body.revision,
+            "resources": pack.resources, "snapshot": snapshot}
+
+
+@router.post("/preview")
+def preview(pid: str, body: Preview, response: Response, s: Session = Depends(get_session)):
+    return _preview(pid, body, response, s, disclose=True)
+
+
+@router.post("/preview/status")
+def preview_status(pid: str, body: Preview, response: Response, s: Session = Depends(get_session)):
+    return _preview(pid, body, response, s, disclose=False)

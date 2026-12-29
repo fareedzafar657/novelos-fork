@@ -357,9 +357,21 @@ def citation(s: Session, account: dict) -> dict:
     return result
 
 
+def _snapshot(pid: str, inquiry: evidence_context.Inquiry, pack: dict) -> dict:
+    # Bind the visible evidence only. A private change in a sibling book should
+    # neither invalidate this answer nor become observable through the token.
+    return {**pack, "snapshot": rr.digest([pid, inquiry.model_dump(mode="json"), pack])}
+
+
 @router.post(BOOK + "/context")
 def research_context(pid: str, data: evidence_context.Inquiry, s: Session = Depends(get_session)):
-    return evidence_context.assemble(s, pid, data, lambda a: citation(s, a))
+    return _snapshot(pid, data, evidence_context.assemble(s, pid, data, lambda a: citation(s, a)))
+
+
+@router.post(BOOK + "/context/status")
+def context_status(pid: str, data: evidence_context.Inquiry, s: Session = Depends(get_session)):
+    # Never dispatch a model or return newly visible content on background checks.
+    return {"snapshot": research_context(pid, data, s)["snapshot"]}
 
 
 class GenerateAnswer(rr.Strict):
@@ -390,4 +402,5 @@ def generate_answer(pid: str, data: GenerateAnswer, s: Session = Depends(get_ses
 
 @router.post(BOOK + "/review")
 def review_selection(pid: str, data: evidence_context.Decision, s: Session = Depends(get_session)):
-    return evidence_context.decide(s, pid, data, lambda a: citation(s, a))
+    pack = evidence_context.decide(s, pid, data, lambda a: citation(s, a))
+    return _snapshot(pid, data.inquiry, pack)
