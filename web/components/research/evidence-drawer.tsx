@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { evidenceApi, type EvidencePack, type Inquiry, type Issue, type SelectionRef } from "@/lib/api/evidence";
+import { CanonSupport, SupportLabel } from "./canon-support";
 
 const field = "rounded-lg border border-rule bg-sheet px-2 py-1.5 text-sm text-ink";
 const button = "rounded-lg border border-rule px-3 py-1.5 font-semibold hover:bg-sheet disabled:opacity-50";
@@ -129,7 +130,7 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
           <p className="my-2 text-muted">{pack.scope} · {answer.inquiry.branch} · {answer.inquiry.perspective} · {answer.inquiry.chapter ?? "default"} · “{answer.inquiry.query}”</p>
           {answer.inquiry.candidate && <blockquote>Candidate only · {answer.inquiry.candidate}</blockquote>}
           {pack.rules.map((rule, i) => <p key={i}><strong>Binding rule</strong> · {rule}</p>)}
-          <p role="status"><strong>Canon · {pack.sufficiency.decision}</strong> {pack.sufficiency.reason}</p>
+          <CanonSupport result={pack.sufficiency} />
           {pack.ambiguity.length > 0 && <p>Which did you mean? {pack.ambiguity.join(" or ")}</p>}
           {pack.findings.map(f => <Finding key={f.id + f.confirmation} issue={f} busy={busy} submit={d => void run(answer.inquiry, f, d)} />)}
           <div className="my-3 flex flex-wrap gap-1">
@@ -141,8 +142,7 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
           {pack.cards.filter(c => c.view === tab).map(c =>
             <article key={c.id} className="border-t border-rule py-3">
               <strong className="text-ink">{c.title} · {c.status === "verified" ? "verified source claim" : c.status}</strong>
-              {c.view === "Canon" && pack.sufficiency.decision === "supported" && pack.sufficiency.id === c.id &&
-                <p className="font-medium">Supporting fact</p>}
+              {c.view === "Canon" && <SupportLabel result={pack.sufficiency} id={c.id} />}
               <p>{c.value}</p><p className="text-muted">{c.reason}</p>
               <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
                 {c.citations.map((s, i) =>

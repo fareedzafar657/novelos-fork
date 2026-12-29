@@ -54,9 +54,10 @@ The search and evidence context responses include `sufficiency`. Read its
 `decision` before presenting a canon answer. A candidate can have a verified
 source and still fail to answer the question.
 
-- `supported` identifies one fact by `id`. Use only the corresponding library
-  hit or Canon card and its selected citation. The decision covers the recorded
-  value alone. It does not verify a draft or proposed interpretation.
+- `supported` identifies the final fact by `id`. For a chain, `path` lists
+  every required fact ID in order and `answer` gives the requested field.
+  Keep each library hit or Canon card and its selected citation together.
+  A single fact retains its existing response shape.
 - `clarify` asks the author to disambiguate a name or field.
 - `abstain` leaves the answer unknown. Read `reason` and keep any results as
   research leads. Missing decisions also give no authority to answer.
@@ -68,6 +69,30 @@ locator, no unresolved conflict or book override, and a matching result in
 the final pack. A matching vector, source vote, story memory or fan theory
 alone cannot satisfy it. Search and the evidence drawer have different
 packing limits, so each checks its own results.
+
+### Following explicit relationships
+
+Ask for two or three named fields in sequence. For example, with a ship's
+captain recorded as Lio and Lio's home recorded as West Bay, the questions
+“What is the home of the captain of the ship?” (for a subject named “the ship”)
+and “the ship's captain's home” return West Bay. Japanese paths such as
+`船の船長の出身は？` use the same checks. “Who studied under a student of Ash?”
+follows two incoming `student_of` facts and returns the final learner's
+name. It establishes no transfer of techniques.
+
+Each forward step joins a complete recorded value to a subject or a selected
+alias on the next cited fact. Reverse lookup requires exact recorded names.
+Name matching uses the existing normalized text, without fuzzy matching or
+guessing identities. Use unambiguous subject labels. These records have no
+global entity identifiers or time intervals. Only the active author-view
+library projection can support these paths. Chapter cutoffs, agent-only
+searches, alternate branches and protected viewpoints cannot use them.
+
+The traversal stops on a cycle, a missing premise, competing matches, more
+than three fields or more than 50 matches at a step. It never presents a
+partial chain as an answer. Lexical and hybrid ranking reserve the cited
+steps ahead of distractors. Vector-only mode still requires vector hits.
+All modes enforce their existing result limits and byte budgets.
 
 Free-form paraphrases, yes/no questions, multiple claims and temporal
 qualifiers can require manual review. This is a conservative field lookup,

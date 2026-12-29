@@ -13,7 +13,7 @@ export type Issue = {
   suggestion: string; decision?: Review; history: Review[]; spans?: {chapter: number; quote: string}[];
 };
 export type Sufficiency =
-  | { decision: "supported"; id: string; reason: string }
+  | { decision: "supported"; id: string; reason: string; path?: string[]; answer?: string }
   | { decision: "clarify" | "abstain"; reason: string };
 export type EvidencePack = {
   sufficiency: Sufficiency;

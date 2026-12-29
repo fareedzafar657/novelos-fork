@@ -4,6 +4,27 @@ import { evidenceApi, type EvidencePack } from "@/lib/api/evidence";
 
 vi.mock("@/lib/api/evidence", () => ({ evidenceApi: { ask: vi.fn() } }));
 
+it("shows the answer and numbers only the cited canon steps", async () => {
+  const card = { title: "Archive", status: "verified", value: "Harbor", reason: "Guide",
+    citations: [{ locator: "Sheet 2", selected: true }] };
+  vi.mocked(evidenceApi.ask).mockResolvedValueOnce({
+    scope: "Author comparison", rules: [], gaps: [], findings: [], ambiguity: [],
+    sufficiency: { decision: "supported", id: "b", path: ["a", "b"], answer: "Harbor", reason: "Cited" },
+    cards: [{ ...card, view: "Canon", id: "a" }, { ...card, view: "Canon", id: "b" },
+      { ...card, view: "Canon", id: "unrelated" }],
+  });
+  render(<EvidenceDrawer id="demo" />);
+  const input = screen.getByLabelText("Evidence question");
+  fireEvent.change(input, { target: { value: "Ship's captain's home" } });
+  fireEvent.click(screen.getByText("Check evidence"));
+  expect(await screen.findByText("Answer · Harbor")).toBeVisible();
+  expect(screen.getByText("Step 1 of 2")).toBeVisible();
+  expect(screen.getByText("Step 2 of 2")).toBeVisible();
+  expect(screen.getAllByText(/^Step /)).toHaveLength(2);
+  fireEvent.change(input, { target: { value: "Other" } });
+  expect(screen.queryByText("Answer · Harbor")).toBeNull();
+});
+
 it("discards late evidence after a scope change and clears visible results on edits", async () => {
   let finish!: (pack: EvidencePack) => void;
   const old = new Promise<EvidencePack>(resolve => { finish = resolve; });

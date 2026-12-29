@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { projectsApi, qk } from "@/lib/api";
 import { retrieval, type Profile } from "@/lib/api/retrieval";
+import { CanonSupport, SupportLabel } from "@/components/research/canon-support";
 
 const field = "mt-1 block w-full rounded-md border border-rule bg-paper p-2 text-ink";
 const row = "flex flex-wrap items-end gap-3";
@@ -59,14 +60,13 @@ function Workspace({ pid }: { pid: string }) {
       Hybrid and vector queries may send the question to each approved embedding provider.</p>
     {search.error && <p role="alert">{search.error.message}</p>}
     {result && <div className="space-y-2" aria-live="polite">
-      <p><strong>Canon · {result.sufficiency.decision}</strong> {result.sufficiency.reason}</p>
+      <CanonSupport result={result.sufficiency} />
       {result.fallback && <p>Semantic search unavailable. Showing keyword matches.</p>}
       {Object.entries(result.coverage).map(([kind, state]) => <p key={kind}>{kind} · {state}</p>)}
       {result.ambiguity.length > 0 ? <p>Which did you mean? {result.ambiguity.join(" / ")}</p>
         : !result.hits.length && <p>No eligible results.</p>}
       {result.hits.map(h => <article className="break-words rounded-lg border border-rule p-3" key={h.id}>
-        {h.kind === "library" && result.sufficiency.decision === "supported" && result.sufficiency.id === h.id &&
-          <p className="font-medium">Supporting fact</p>}
+        {h.kind === "library" && <SupportLabel result={result.sufficiency} id={h.id} />}
         <p className="font-semibold text-ink">{h.text}</p>
         <p>{h.kind} · {h.status} · {h.locator}</p>
         <small>{Object.entries(h.ranks).map(([method, rank]) => method + " #" + rank).join(" · ")}</small>

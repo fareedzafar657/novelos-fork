@@ -160,7 +160,10 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     states = story.assess(s, pid, records)[0] if records else {}
     bound = {r.memory_id: states[r.id] for r in records if r.memory_id}
     memory = {d.key: d for d in docs}
-    for key in retrieval.ordered(scores)[:12]:
+    path = sufficiency.trace_path(q.query, claims)
+    required = path.keys if path else ()
+    ordered = dict.fromkeys((*required, *retrieval.ordered(scores)))
+    for key in list(ordered)[:12]:
         if key in memory:
             d = memory[key]
             citations: list[dict] = []
@@ -201,7 +204,9 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
                 # lexical match is not proof that a proposed answer follows.
                 terms = retrieval.tokens(q.query) - {"do", "does"}
                 claim = " ".join([title, selected["value"], *selected["aliases"]])
-                if not claims[key].matches(q.query) and (not terms or not terms <= retrieval.tokens(claim)):
+                if key in required:
+                    reason = f"Evidence for step {required.index(key) + 1}. " + reason
+                elif not claims[key].matches(q.query) and (not terms or not terms <= retrieval.tokens(claim)):
                     status = "related evidence"
                     reason = "Partial match only. Leave unsupported details unknown. " + reason
                     gaps.append(f"{title} does not cover all terms in the question.")
@@ -252,7 +257,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
         include("findings", finding)
     cited = {c["id"] for c in result["cards"] if c["view"] == "Canon" and c["status"] == "verified"
              and any(a["selected"] and a["locator"] and not a["superseded"] for a in c["citations"])}
-    result["sufficiency"] = sufficiency.assess(q.query, claims, cited)
+    result["sufficiency"] = sufficiency.assess(q.query, claims, cited, path=path)
     if result["sufficiency"]["decision"] != "supported":
         gaps.append("No verified canon answer. Add or review an eligible primary source.")
     if (q.candidate or ref) and not result["findings"]:

@@ -143,7 +143,7 @@ def documents(s: Session, pid: str, q: Query, *, for_index: bool = False) -> lis
             label = f"{subject} · {fact['attribute']} · "
             if fact["override"]:
                 output.append(Document(fid, "library", label + fact["override"]["value"], "author-defined",
-                                       "Book exception", names, subject))
+                                       "Book exception", names, subject, claim=sufficiency.claim(fact, selected)))
             elif selected and selected["basis"] != "fanon":
                 receipt = s.get(SourceReceipt, selected["receipt"])
                 if not receipt:
@@ -154,7 +154,8 @@ def documents(s: Session, pid: str, q: Query, *, for_index: bool = False) -> lis
                 output.append(Document(fid, "library", label + selected["value"], fact["status"], location,
                                        names, subject, allowed, selected["origin"], sufficiency.claim(fact, selected)))
             elif fact["conflict"]:
-                output.append(Document(fid, "library", label + "Conflicting accounts", "disputed", "", names, subject))
+                output.append(Document(fid, "library", label + "Conflicting accounts", "disputed", "", names, subject,
+                                       claim=sufficiency.claim(fact, None)))
     return output
 
 
@@ -231,7 +232,7 @@ def ordered(scores: dict[str, float]) -> list[str]:
 
 
 def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "",
-         trace: dict | None = None, corpus_size: int | None = None) -> list[dict]:
+         trace: dict | None = None, corpus_size: int | None = None, path: tuple[str, ...] = ()) -> list[dict]:
     query = expanded or q.query
     terms = loc.fold(query)
     by_id = {d.key: d for d in docs}
@@ -240,7 +241,8 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
     channels = {}
     if q.mode != "vector":
         words = lexical(docs, query, corpus_size)
-        channels["structured"] = sorted(structured, key=lambda k: (-words.get(k, 0), k))[:80]
+        ordered_matches = sorted(structured, key=lambda k: (-words.get(k, 0), k))
+        channels["structured"] = list(dict.fromkeys((*path, *ordered_matches)))[:80]
         channels["lexical"] = ordered(words)
     ranks: dict[str, dict] = defaultdict(dict)
     if q.mode != "lexical":
@@ -260,6 +262,8 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
                if q.mode == "hybrid" and (positions.get("lexical") == 1 or positions.get("vector") == 1)}
 
     def promote(order: list[str]) -> list[str]:
+        if path and q.mode != "vector":
+            return list(path) + [k for k in order if k not in path]
         if not leaders:
             return order
         first = order[0]
@@ -426,8 +430,11 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
             docs.append(Document(key, "memory", body, kind, f"Chapter {chapter}" if chapter else ""))
         if not scope.unchanged(s):
             raise HTTPException(409, "Search scope changed. Run the search again.")
-    hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total)
     claims = {d.key: d.claim for d in docs if d.claim}
-    decision = sufficiency.assess(q.query, claims, {h["id"] for h in hits if h["kind"] == "library" and h["locator"]})
+    path = sufficiency.trace_path(q.query, claims)
+    hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total,
+                path=path.keys if path else ())
+    cited = {h["id"] for h in hits if h["kind"] == "library" and h["locator"]}
+    decision = sufficiency.assess(q.query, claims, cited, path=path)
     return {"sufficiency": decision, "hits": hits, "ambiguity": [],
             "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}
