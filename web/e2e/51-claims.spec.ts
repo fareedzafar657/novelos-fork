@@ -35,6 +35,17 @@ test("review a library claim and keep an intentional book deviation separate", a
   await page.getByRole("combobox", { name: "Writing project" }).selectOption(book.id);
   await button("Preview link").click();
   await button("Confirm change").click();
+  await expect(page.getByText("Book evidence · pinned · v2")).toBeVisible();
+  const research = await page.context().newPage();
+  await research.goto(`/p/${book.id}/research`);
+  await research.getByLabel("Evidence question").fill("Arch name");
+  await research.getByRole("button", { name: "Check evidence" }).click();
+  const answer = research.getByRole("region", { name: "Cited answer" });
+  await expect(answer.getByText("Answer · East")).toBeVisible();
+  await answer.getByRole("button", { name: /Survey.*First r1.*p\. 14/ }).press("Enter");
+  await expect(research.getByText("Selected for this fact")).toBeVisible();
+  await research.close();
+  await page.getByRole("combobox", { name: "Writing project" }).selectOption(book.id);
   await page.getByText("Book evidence · pinned · v2").click();
   await label("Reason for this decision").fill("Alternate history");
   await page.getByText(/Places \/ Arch \/ name — East/).click();

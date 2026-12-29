@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 
 from ..models import Chapter, FindingReview, Memory, Project
 from ..models.base import now
-from . import access, retrieval, sufficiency
+from . import access, cited_answers, retrieval, sufficiency
 from . import release_review as rr
 from . import story_evidence as story
 from .continuity import continuity_findings
@@ -258,6 +258,13 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     cited = {c["id"] for c in result["cards"] if c["view"] == "Canon" and c["status"] == "verified"
              and any(a["selected"] and a["locator"] and not a["superseded"] for a in c["citations"])}
     result["sufficiency"] = sufficiency.assess(q.query, claims, cited, path=path)
+    if result["sufficiency"]["decision"] == "supported":
+        answer = cited_answers.compose(result, facts)
+        if answer:
+            result["cited_answer"] = answer
+            result["generation"] = cited_answers.offer(s, pid, q, answer)
+        else:
+            result["sufficiency"] = sufficiency.abstain("A citation could not be verified. Review the source.")
     if result["sufficiency"]["decision"] != "supported":
         gaps.append("No verified canon answer. Add or review an eligible primary source.")
     if (q.candidate or ref) and not result["findings"]:

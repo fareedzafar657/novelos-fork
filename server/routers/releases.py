@@ -22,7 +22,7 @@ from ..models import (
 )
 from ..models.base import now
 from ..models.universe_schema import UniverseRuleSet
-from ..services import evidence_context, localization, source_inventory
+from ..services import cited_answers, evidence_context, localization, source_inventory
 from ..services import release_review as rr
 from . import glossary
 from .universes import _commit, _membership, _release, private, publish, snapshot
@@ -358,6 +358,32 @@ def citation(s: Session, account: dict) -> dict:
 @router.post(BOOK + "/context")
 def research_context(pid: str, data: evidence_context.Inquiry, s: Session = Depends(get_session)):
     return evidence_context.assemble(s, pid, data, lambda a: citation(s, a))
+
+
+class GenerateAnswer(rr.Strict):
+    inquiry: evidence_context.Inquiry
+    confirmation: rr.Label
+
+
+@router.post(BOOK + "/answer")
+def generate_answer(pid: str, data: GenerateAnswer, s: Session = Depends(get_session)):
+    def checked():
+        pack = research_context(pid, data.inquiry, s)
+        if (pack.get("generation") or {}).get("confirmation") != data.confirmation:
+            raise HTTPException(409, "Evidence or authorization changed. Check evidence again.")
+        return pack
+
+    original = checked()
+    raw = cited_answers.generate(s, pid, data.inquiry, original["cited_answer"], data.confirmation)
+    # Never stream, save, or return an unchecked draft. Re-read permissions,
+    # publication and source revisions after the potentially slow model call.
+    s.rollback()
+    current = checked()
+    answer = current["cited_answer"]
+    if not cited_answers.faithful(raw, answer):
+        raise HTTPException(422, "Draft withheld. Its answer or citations did not match the approved evidence.")
+    answer["method"] = "model"
+    return current
 
 
 @router.post(BOOK + "/review")

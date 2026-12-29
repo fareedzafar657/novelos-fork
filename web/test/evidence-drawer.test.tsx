@@ -2,7 +2,39 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { EvidenceDrawer } from "@/components/research/evidence-drawer";
 import { evidenceApi, type EvidencePack } from "@/lib/api/evidence";
 
-vi.mock("@/lib/api/evidence", () => ({ evidenceApi: { ask: vi.fn() } }));
+vi.mock("@/lib/api/evidence", () => ({ evidenceApi: { ask: vi.fn(), generate: vi.fn() } }));
+
+it("opens the selected source and discards a delayed generation on book switch", async () => {
+  const step = { fact: "f", claim: "c2", receipt: "r", unit: "u", subject: "Gate",
+    attribute: "material", value: "pine", locator: "Book 2 p. 9" };
+  const pack: EvidencePack = {
+    scope: "Author comparison", rules: [], gaps: [], findings: [], ambiguity: [],
+    sufficiency: { decision: "supported", id: "f", reason: "Direct" },
+    generation: { model: "fixture", confirmation: "bound" },
+    cited_answer: { method: "record", answer: "pine", steps: [step] },
+    cards: [{ id: "f", title: "Gate", view: "Canon", value: "pine", status: "verified", reason: "Archive",
+      citations: [{ id: "c1", locator: "Book 1 p. 9", superseded: true },
+        { id: "c2", locator: step.locator, selected: true, preview: "Pine gate" }] }],
+  };
+  let finish!: (value: EvidencePack) => void;
+  vi.mocked(evidenceApi.ask).mockResolvedValueOnce(pack);
+  vi.mocked(evidenceApi.generate).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const { rerender } = render(<EvidenceDrawer id="one" />);
+  fireEvent.change(screen.getByLabelText("Evidence question"), { target: { value: "Gate material" } });
+  fireEvent.click(screen.getByText("Check evidence"));
+  fireEvent.click(await screen.findByRole("button", { name: step.locator }));
+  expect(screen.getByText("Pine gate")).toBeVisible();
+  expect(document.activeElement?.textContent).toBe(step.locator);
+  fireEvent.click(screen.getByText("Generate with fixture"));
+  expect(evidenceApi.generate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Generate with fixture"));
+  expect(evidenceApi.generate).toHaveBeenCalledWith("one", expect.objectContaining({ query: "Gate material" }), "bound");
+  rerender(<EvidenceDrawer id="two" />);
+  await act(async () => finish(pack));
+  expect(screen.queryByText("Answer · pine")).toBeNull();
+  confirm.mockRestore();
+});
 
 it("shows the answer and numbers only the cited canon steps", async () => {
   const card = { title: "Archive", status: "verified", value: "Harbor", reason: "Guide",

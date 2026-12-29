@@ -12,6 +12,36 @@ In **Write** or **Revise**, select a unique passage of up to 2,000 characters in
 - The default view is for the author. Protected scenes use existing disclosure grants, story time, reveal position and viewpoint. A chapter cutoff, alternate branch or character perspective restricts the search to eligible story context. Unrestricted library and continuity details stay out of those views.
 - Search uses local keyword ranking and alias resolution with no model call. The evidence budget is 16,000 UTF-8 bytes across rules, cards and findings. Mandatory rule overflow stops the check. The panel shows up to 12 matching groups, eight accounts per view and eight findings. A short preview can omit text beyond 600 characters.
 
+## Answers and citations
+
+**Check evidence** builds a local answer for supported canon lookups. The
+answer lists each required fact in order, including intermediate facts in a
+[relationship chain](HYBRID-SEARCH.md#following-explicit-relationships).
+Select the locator beside a fact in the Canon tab to open its selected source.
+The details show the available preview, edition, revision and any region
+coordinates. A reference-only citation can have a locator without a retained
+preview. A disputed claim or missing step cannot produce a cited answer.
+
+For an optional model check, configure a single enabled Researcher with a
+named loopback Ollama text model. Authorize interactive local text requests
+for the book with source and manuscript permission, either for chat or with
+an applicable general grant. Each selected receipt also needs quotation
+rights. This action is unavailable for manuscript selections and comparison
+drafts. The local record answer works without a model.
+
+Choose **Generate with** and confirm the displayed model. The request
+contains the question, approved subjects, fields, values and claim IDs.
+Source previews, locators, private memory and the rest of the evidence pack
+stay outside the prompt. The server checks that the generated answer and
+ordered steps match the selected facts exactly, including qualifications.
+It obtains each locator from the original record. A wrong citation, extra
+claim or changed source withholds the entire draft. Check evidence again
+after a change.
+
+This check establishes agreement with approved records. It cannot establish
+whether the source itself is correct. Free-form Writers' Room replies do
+not pass through this validator.
+
 ## Findings and decisions
 
 The selection check includes existing continuity findings with matching quotations, disagreements and a narrow English condition check. For example, an explicit rule saying a named technique's user “must touch the lamp” can flag “without touching the lamp” in the same sentence as that technique. Omitted contact alone cannot establish a violation. This check cannot infer arbitrary paraphrases, calculate routes or reconstruct a character's unstated knowledge. Review evidence before deciding. Severity describes the potential impact. Confidence describes the evidence.

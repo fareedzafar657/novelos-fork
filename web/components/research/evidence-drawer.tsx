@@ -45,7 +45,11 @@ type Props = {
   mark?: (enabled: boolean) => void;
 };
 
-export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
+export function EvidenceDrawer(props: Props) {
+  return <BookEvidence key={props.id} {...props} />;
+}
+
+function BookEvidence({ id, anchor, stale, close, mark }: Props) {
   const [question, setQuestion] = useState(anchor?.quote.slice(0, 600) ?? "");
   const [candidate, setCandidate] = useState("");
   const [chapter, setChapter] = useState("");
@@ -58,6 +62,7 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
   const [highlight, setHighlight] = useState(true);
   const pack = answer?.pack;
   const queryInput = useRef<HTMLInputElement>(null);
+  const citations = useRef(new Map<string, HTMLDetailsElement>());
   const request = useRef(0);
   function invalidate() {
     request.current++;
@@ -70,14 +75,15 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
     mark?.(!!pack?.findings.some(f => !f.decision || f.decision.action === "appeal") && highlight && !stale);
   }, [mark, pack, highlight, stale]);
 
-  async function run(inquiry: Inquiry, issue?: Issue, decision?: Ruling) {
+  async function run(inquiry: Inquiry, issue?: Issue, decision?: Ruling, confirmation?: string) {
     if (busy) return;
     const token = ++request.current;
     setBusy(true);
     setError("");
     if (!issue) setAnswer(undefined);
     try {
-      const result = issue && decision ? await evidenceApi.review(id, inquiry, issue, decision) : await evidenceApi.ask(id, inquiry);
+      const result = confirmation ? await evidenceApi.generate(id, inquiry, confirmation)
+        : issue && decision ? await evidenceApi.review(id, inquiry, issue, decision) : await evidenceApi.ask(id, inquiry);
       if (token !== request.current) return;
       setAnswer({ pack: result, inquiry });
       if (!issue) setTab(result.sufficiency.decision === "supported" ? "Canon" : result.cards[0]?.view ?? tabs[3]);
@@ -130,7 +136,29 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
           <p className="my-2 text-muted">{pack.scope} · {answer.inquiry.branch} · {answer.inquiry.perspective} · {answer.inquiry.chapter ?? "default"} · “{answer.inquiry.query}”</p>
           {answer.inquiry.candidate && <blockquote>Candidate only · {answer.inquiry.candidate}</blockquote>}
           {pack.rules.map((rule, i) => <p key={i}><strong>Binding rule</strong> · {rule}</p>)}
-          <CanonSupport result={pack.sufficiency} />
+          {pack.cited_answer && pack.sufficiency.decision === "supported" ?
+            <section aria-label="Cited answer" className="my-3 space-y-2 rounded-lg border border-rule bg-paper p-3">
+              <p role="status" className="font-semibold text-ink">Answer · {pack.cited_answer.answer}</p>
+              <p>{pack.cited_answer.method === "model" ? "Local model answer checked against selected records" : "From selected canon records"}</p>
+              {tab === "Canon" && <ol className="space-y-2">
+                {pack.cited_answer.steps.map((step, i) => <li key={step.fact}>
+                  {i + 1}. {step.subject} · {step.attribute} · {step.value}{" "}
+                  <button type="button" className="underline" onClick={() => {
+                    const details = citations.current.get(step.claim);
+                    if (details) {
+                      details.open = true;
+                      details.querySelector("summary")?.focus();
+                    }
+                  }}>{step.locator}</button>
+                </li>)}
+              </ol>}
+              {pack.generation && pack.cited_answer.method === "record" &&
+                <button type="button" disabled={busy} className={button} onClick={() => {
+                  if (pack.generation && confirm("Send this question and the listed facts to local Ollama model " +
+                    pack.generation.model + " for a citation-checked answer?"))
+                    void run(answer.inquiry, undefined, undefined, pack.generation.confirmation);
+                }}>Generate with {pack.generation.model}</button>}
+            </section> : <CanonSupport result={pack.sufficiency} />}
           {pack.ambiguity.length > 0 && <p>Which did you mean? {pack.ambiguity.join(" or ")}</p>}
           {pack.findings.map(f => <Finding key={f.id + f.confirmation} issue={f} busy={busy} submit={d => void run(answer.inquiry, f, d)} />)}
           <div className="my-3 flex flex-wrap gap-1">
@@ -146,7 +174,11 @@ export function EvidenceDrawer({ id, anchor, stale, close, mark }: Props) {
               <p>{c.value}</p><p className="text-muted">{c.reason}</p>
               <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
                 {c.citations.map((s, i) =>
-                  <details key={i} className="mt-2 rounded-lg border border-rule p-2">
+                  <details key={i} className="mt-2 rounded-lg border border-rule p-2" ref={node => {
+                    if (c.view !== "Canon" || !s.selected || !s.id) return;
+                    if (node) citations.current.set(s.id, node);
+                    else citations.current.delete(s.id);
+                  }}>
                     <summary className="cursor-pointer font-medium">{s.locator}</summary>
                     {s.superseded && <p>Earlier account superseded in this release</p>}
                     {s.selected && <p>Selected for this fact</p>}
