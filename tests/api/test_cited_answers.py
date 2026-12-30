@@ -143,7 +143,19 @@ def test_generation_preserves_resolved_path_even_when_handles_sort_backwards(mon
 
     monkeypatch.setattr(llm, "request_text", capture)
     cited_answers.generate(None, "book", SimpleNamespace(query="Jet’s mentor’s district"), answer, "confirmed")
-    assert payloads == [{"question": "Jet’s mentor’s district", "records": cited_answers.records(answer)}]
+    rows = cited_answers.records(answer)
+    assert payloads == [{"question": "Jet’s mentor’s district", "records": rows,
+                         "path": [{"from": "Jet", "destination": "Fern"},
+                                  {"from": "Fern", "destination": "West"}]}]
+    reverse = {"steps": [
+        {"subject": "Zia", "attribute": "student_of", "value": "Oak", "claim": "b"},
+        {"subject": "Rem", "attribute": "student_of", "value": "Zia", "claim": "c"},
+    ]}
+    question = SimpleNamespace(query="Who studied under a student of Oak?")
+    cited_answers.generate(None, "book", question, reverse, "confirmed")
+    assert payloads[-1]["path"] == [{"from": "Oak", "destination": "Zia"},
+                                    {"from": "Zia", "destination": "Rem"}]
+    assert payloads[-1]["records"] == cited_answers.records(reverse)
 
 
 def test_response_format_is_local_to_the_citation_client(monkeypatch):
@@ -173,7 +185,16 @@ def test_generation_vocabulary_is_per_request_and_keeps_decoys():
             {"subject": "Ari", "attribute": "home", "value": "Reef", "cite": "xyz"}]
     fmt = cited_answers.evidence_format(rows)
     fields = fmt["json_schema"]["schema"]["properties"]
-    assert fields["answer"]["enum"] == ["", "Ari", "Cove", "Reef"]
-    assert fields["steps"]["items"]["properties"]["cite"]["enum"] == ["abc", "xyz"]
+    # Exclude only the intermediate join. Either endpoint or abstention
+    # remains possible without consulting a gold answer or direction.
+    assert fields["answer"]["enum"] == ["", "Cove", "Reef"]
+    backwards = cited_answers.evidence_format(rows[::-1])["json_schema"]["schema"]
+    assert backwards["properties"]["answer"] == fields["answer"]
+    steps = fields["steps"]
+    assert steps["enum"] == [rows]
+    assert rows[::-1] not in steps["enum"]
+    assert [rows[0], rows[0]] not in steps["enum"]
+    with pytest.raises(ValueError):
+        cited_answers.evidence_format(rows * 2)
     assert "xyz" not in str(cited_answers.evidence_format(rows[:1]))
     assert "enum" not in str(cited_answers.FORMAT)

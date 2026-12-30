@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 from .release_review import norm
 
-
 # Each rule must consume the whole question. The captured name still has
 # to match a known subject or alias, including any dates or negation in it.
 _QUESTIONS = (
@@ -107,9 +106,12 @@ def _fields(question: str) -> list[str]:
     return [*inner.split("'s "), *(field.removeprefix("the ") for field in reversed(outer))]
 
 
+REVERSE_STUDENT = "who studied under a student of "
+
+
 def multi_hop(query: str) -> bool:
     question = lookup(query)
-    return question.startswith("who studied under a student of ") or 3 <= len(_fields(question)) <= 4
+    return question.startswith(REVERSE_STUDENT) or 3 <= len(_fields(question)) <= 4
 
 
 def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
@@ -117,10 +119,9 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
     if not claims:
         return None
     question = lookup(query)
-    reverse = "who studied under a student of "
-    incoming = question.startswith(reverse)
+    incoming = question.startswith(REVERSE_STUDENT)
     if incoming:
-        start, fields = question[len(reverse):], ["student_of", "student_of"]
+        start, fields = question[len(REVERSE_STUDENT):], ["student_of", "student_of"]
     else:
         start, *fields = _fields(question)
         if len(fields) < 2:

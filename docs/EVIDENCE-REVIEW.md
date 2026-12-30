@@ -62,10 +62,18 @@ not pass through this validator.
 
 The citation request uses temperature zero and asks Ollama for structured
 JSON. Use a local server that supports JSON schemas on chat completions.
-Each request restricts fields to values and citation handles in the supplied
-records. The model must assemble the steps and select a subject or value,
-or return an empty answer. This measures constrained generation. Compare
-its acceptance rate separately from older syntax-only runs.
+The resolver fixes the citation sequence before dispatch. For two or three
+links it also sends the direction of each link using the same approved data.
+For example, a search for a teacher's students follows each student record
+from teacher to student. The schema constrains the steps to that exact
+sequence. The model selects an endpoint or returns an empty answer.
+Intermediate values that occur as both subject and value drop out of the
+choices. The server still checks the raw response, even if the provider
+ignores the schema.
+
+This measures constrained extraction. A matching chain verifies the output
+contract. It cannot demonstrate independent reasoning or citation discovery.
+Compare the acceptance rate separately from earlier generation formats.
 
 The server independently checks the complete result. When a draft fails
 validation, the drawer requests fresh evidence without calling the model

@@ -31,6 +31,14 @@ When a prior scan proved full coverage for this scope, generation and dimension,
 
 Select **Quick hybrid** under **Search and embedding indexes** to see a temporary keyword preview before the vector request. The preview carries no support verdict. Ambiguous questions stop at clarification. An error during the second request clears the preview.
 
+For questions about memory notes, the search checks for topic overlap and
+signs of the requested information before spending the response budget. For
+example, a ferry timetable alone cannot answer a question about the fare.
+These English and Japanese rules cover selected question types. Unusual
+phrasing and translations can still hide a relevant note. Search by a
+plain name or keyword to browse related notes. Memory matches remain
+separate from verified canon.
+
 Quick hybrid asks PostgreSQL to cancel large memory vector scoring after 1.35 seconds, honoring any shorter server timeout. This budget excludes encoding, library ranking, the initial keyword request and database cancellation delays. A cancelled scan shows keyword matches for memory and labels the interruption. Choose **Hybrid** to wait for regular scoring. The default API behavior is unchanged. Clients can request this limit with `mode: "hybrid"` and `quick: true`. The client handles the separate preview request.
 
 On migrated PostgreSQL primaries, search checks transaction stamps for this project's memory, vector and generation writes before and after selection. An unrelated commit leaves the shortlist usable. The check includes the book, agent, chapter, database role, schemas and relation files. Protection and story bindings are checked directly. A new query vector or generation requires new scores. A local write disables reuse. A change during search that fails final validation requires a retry (HTTP 409).

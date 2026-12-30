@@ -35,6 +35,13 @@ FACTS = [
     ("Valley Road", "toll", "six stones"),
     ("Storm Point", "guardian", "Emil", "fanon"),
     ("Sunny Ruin", "architect", "Toma", "inferred"),
+    ("Salt Finch", "captain", "Nola"),
+    ("Nola", "birthplace", "Moss Bank"),
+    ("Moss Bank", "emblem", "three silver reeds"),
+    ("杏村", "村長", "白川"),
+    ("白川", "故郷", "夕島"),
+    ("Odel", "student_of", "Bran"),
+    ("Pella", "student_of", "Odel"),
 ]
 # Hand-labelled terminal answers and ordered source indices, independent of retrieval.
 CASES = [
@@ -50,6 +57,9 @@ CASES = [
     ("Lunar School crest", "black oak", [11]),
     ("Marble Square statue", "a bronze goose", [12]),
     ("What is Tin Cove's festival?", "Star Night", [3]),
+    ("Salt Finch's captain's birthplace's emblem", "three silver reeds", [17, 18, 19]),
+    ("杏村の村長の故郷は？", "夕島", [20, 21]),
+    ("Who studied under a student of Bran?", "Pella", [22, 23]),
 ]
 NEGATIVES = [
     "Valley Road toll", "Storm Point guardian", "Sunny Ruin architect",
@@ -58,6 +68,7 @@ NEGATIVES = [
     "Who owns the bronze goose?", "Gold Academy crest before the war",
     "What is the population of the birthplace of the navigator of Blue Comet?",
     "What does the black oak mean?",
+    "What is the age of the captain of Salt Finch?", "杏村の村長の年齢は？",
 ]
 
 
@@ -119,7 +130,7 @@ def test_live_citations(client, isolated_database, monkeypatch, record_property)
         if isinstance(draft, dict):
             exact_values += draft.get("answer") == expected
             exact_chains += draft.get("steps") == [
-                dict(subject=FACTS[i][0], attribute=FACTS[i][1], value=FACTS[i][2], cite=claims[i]["id"])
+                {"subject": FACTS[i][0], "attribute": FACTS[i][1], "value": FACTS[i][2], "cite": claims[i]["id"]}
                 for i in indices
             ]
         if response.status_code == 422:
@@ -136,9 +147,9 @@ def test_live_citations(client, isolated_database, monkeypatch, record_property)
             assert step["locator"].endswith(f" · p. {51+i}")
             citations += 1
     assert len(calls) == len(CASES)
-    metrics = dict(model=MODEL, seconds=calls, accepted=len(calls) - len(withheld),
-                   exact_values=exact_values, exact_chains=exact_chains,
-                   withheld_indices=withheld, verified_citations=citations, negatives=len(NEGATIVES))
+    metrics = {"model": MODEL, "seconds": calls, "accepted": len(calls) - len(withheld),
+                   "exact_values": exact_values, "exact_chains": exact_chains,
+                   "withheld_indices": withheld, "verified_citations": citations, "negatives": len(NEGATIVES)}
     record_property("live_citations", json.dumps(metrics))
     print(json.dumps(metrics))
     assert citations, "No usable model answers"

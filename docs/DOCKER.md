@@ -144,8 +144,12 @@ of the same width in a second project. All vectors are synthetic. No model
 is contacted or loaded.
 
 The drill checks the stored width and native column before searching.
-At 1,000 or more visible passages it requires the native exact scan on
-changed hybrid queries. Smaller books use the general pgvector path.
+At 1,000 or more visible passages each session must scan each distinct
+hybrid query before reporting a cache hit for it. The report counts
+`nearest_scans` and `nearest_cache_hits` separately. A query change can
+return to a previously scored vector, so changed-query p95 includes reuse.
+Old reports without cache instrumentation still require a scan at each
+query change. Smaller books use the general pgvector path.
 The report rejects mixed widths, missing native verification and loaded
 conditions with no observed warm write overlap. The relation size is
 measured after seeding, before the background writer starts. Compare
