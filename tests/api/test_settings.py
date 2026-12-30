@@ -149,8 +149,9 @@ def test_playground_streams_sse(client, monkeypatch):
 
 # --------------------------------------------------------------- MCP round trip
 
-async def _mcp_round_trip(project_id):
+async def _mcp_round_trip(project_id, client):
     from mcp.shared.memory import create_connected_server_and_client_session
+    from test_story_evidence import board, send
 
     from server.mcp_server import build_server
 
@@ -165,9 +166,18 @@ async def _mcp_round_trip(project_id):
         w = await session.call_tool("write_chapter", {"project_id": project_id, "number": 1,
                                                       "text": "The orchard was glass at dawn."})
         assert json.loads(w.content[0].text)["word_count"] == 6
-        await session.call_tool("remember", {"project_id": project_id, "content": "Mara fears the orchard."})
+        staged = await session.call_tool("remember", {"project_id": project_id, "content": "Mara fears the orchard."})
         rec = await session.call_tool("recall_memory", {"project_id": project_id, "query": "orchard"})
-        assert "Mara" in rec.content[0].text
+        assert not staged.isError and not rec.isError and not rec.content
+        item = json.loads(staged.content[0].text)
+        assert item["status"] == "pending"
+        url = "/api/projects/" + project_id
+        idea = next(i for i in board(client, url)["items"] if i["id"] == item["id"])
+        assert (idea["decision"], idea["category"], idea["state"]) == ("pending", "idea", "unknown")
+        assert idea["content"] == "Mara fears the orchard."
+        assert send(client, url, "approve", id=item["id"]).status_code == 422
+        again = await session.call_tool("recall_memory", {"project_id": project_id, "query": "orchard"})
+        assert not again.isError and not again.content
         cont = await session.call_tool("run_continuity", {"project_id": project_id})
         assert "count" in json.loads(cont.content[0].text)
         ch = await session.call_tool("get_chapter", {"project_id": project_id, "number": 1})
@@ -184,7 +194,7 @@ async def _mcp_round_trip(project_id):
 
 def test_mcp_round_trip(client, project):
     import anyio
-    anyio.run(_mcp_round_trip, project["id"])
+    anyio.run(_mcp_round_trip, project["id"], client)
     from sqlmodel import select
 
     from server import db
@@ -194,4 +204,4 @@ def test_mcp_round_trip(client, project):
         assert sorted(v.kind for v in versions) == ["draft", "draft", "snapshot"]
         assert all(v.produced_by == "mcp" for v in versions if v.kind == "draft")
         assert next(v for v in versions if v.kind == "snapshot").text == "The orchard was glass at dawn."
-        assert s.exec(select(Memory)).one().source == "mcp"
+        assert not s.exec(select(Memory)).all()
