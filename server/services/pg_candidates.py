@@ -232,6 +232,7 @@ class Scope:
     recent: _Recent | None = None
     tracked: bool = False
     quick: bool = False
+    nearest_cache_hit: bool = False
 
     def unchanged(self, s: Session) -> bool:
         if self.tracked:
@@ -263,6 +264,7 @@ class Scope:
 
     def nearest(self, s: Session, gid: str, vector: list) -> tuple[dict, str]:
         params = {**self.params, "gid": gid, "vector": json.dumps(vector)}
+        self.nearest_cache_hit = False
         vector_key = hashlib.sha256(json.dumps([gid, vector]).encode()).digest()
         recent = self.recent
         # scope() verified this entry before encoding. Recheck all versions
@@ -272,6 +274,7 @@ class Scope:
             history = ((recent.vector_key, recent.matches, recent.coverage), *recent.previous)
             for key, matches, coverage in history:
                 if key == vector_key and _view(s, self.params) is not None:
+                    self.nearest_cache_hit = True
                     return dict(matches), coverage
         # Imports can be severely underestimated. Avoid one random index
         # probe per hash and give this sort a bounded memory allowance.

@@ -27,8 +27,10 @@ def summarize(rows, *, lexical_only=False):
         if width != 3:
             if row.get("native_verified") is not True or not row.get("relation_bytes"):
                 raise ValueError("Missing native pgvector verification")
-            if row["size"] >= 1000 and row["mode"] == "hybrid" and row["step"] % 2 and "nearest" not in row["sql"]:
-                raise ValueError("Missing native scan for changed query")
+            if row.get("nearest_cache_hit") is True and (
+                row["mode"] != "hybrid" or "nearest" in row["sql"]
+            ):
+                raise ValueError("Conflicting cache and scan evidence")
         group = row["size"], row["load"], row["mode"]
         key = row["session"], row["step"]
         ms = row["ms"]
@@ -44,6 +46,24 @@ def summarize(rows, *, lexical_only=False):
     dimension = dimensions.pop()
     results = []
     for (size, load, mode), records in sorted(groups.items()):
+        if dimension != 3 and size >= 1000 and mode == "hybrid":
+            if len({"nearest_cache_hit" in row for row in records.values()}) != 1:
+                raise ValueError("Inconsistent cache instrumentation")
+            for session in range(3):
+                scanned = set()
+                for step in range(35):
+                    row = records[session, step]
+                    query = ("Moonstone", "lighthouse")[((step + 1) // 2) % 2]
+                    if "nearest_cache_hit" not in row:
+                        # Historical packets instrumented changed-query scans only.
+                        if step % 2 and "nearest" not in row["sql"]:
+                            raise ValueError("Missing native scan for changed query")
+                    elif row.get("query") != query:
+                        raise ValueError("Unexpected query sequence")
+                    elif "nearest" in row["sql"]:
+                        scanned.add(query)
+                    elif row["nearest_cache_hit"] is not True or query not in scanned:
+                        raise ValueError("Missing native scan or verified cache hit")
         first = [records[i, 0]["ms"] for i in range(3)]
         warm = [row for (_, step), row in records.items() if step]
         times = [r["ms"] for r in warm]
@@ -59,6 +79,7 @@ def summarize(rows, *, lexical_only=False):
             "changed_p95_ms": p95([r["ms"] for r in warm if r["step"] % 2]),
             "repeat_p95_ms": p95([r["ms"] for r in warm if not r["step"] % 2]),
             "overlapping_writes": sum(r["writes"] > 0 for r in warm),
+            "nearest_cache_hits": sum(r.get("nearest_cache_hit") is True for r in warm),
             "nearest_scans": sum("nearest" in r["sql"] for r in warm),
         })
     return results

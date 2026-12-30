@@ -178,6 +178,15 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
 
     monkeypatch.setattr(retrieval, "encode", encode)
     url = root(project)
+    nearest = pg_candidates.Scope.nearest
+    cache_hits = []
+
+    def observe(scope, *args, **kwargs):
+        result = nearest(scope, *args, **kwargs)
+        cache_hits.append(scope.nearest_cache_hit)
+        return result
+
+    monkeypatch.setattr(pg_candidates.Scope, "nearest", observe)
     report = Path(os.environ["NOVEL_OS_LATENCY_REPORT"])
     with report.open("a", encoding="utf8") as out, measure_sql() as phases:
         for condition in ("idle", "ingest", "rebuild"):
@@ -190,6 +199,7 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                         for i in range(35):
                             query = ("Moonstone", "lighthouse")[((i + 1) // 2) % 2]
                             phases.clear()
+                            cache_hits.clear()
                             writes = len(batches)
                             start = time.perf_counter()
                             row = {"size": size, "load": condition, "mode": mode, "session": run, "step": i,
@@ -202,8 +212,9 @@ def test_latency_matrix(client, project, isolated_database, monkeypatch, size):
                                 assert not result["fallback"]
                                 if mode == "hybrid":
                                     assert result["coverage"]["memory"] == "ready"
-                                    if parts and size >= 1000 and i % 2:
-                                        assert "nearest" in phases
+                                    row["nearest_cache_hit"] = cache_hits == [True]
+                                    if parts and size >= 1000:
+                                        assert "nearest" in phases or (i >= 2 and row["nearest_cache_hit"])
                                 row["ok"] = True
                             finally:
                                 row.update(ms=round((time.perf_counter() - start) * 1000, 2),

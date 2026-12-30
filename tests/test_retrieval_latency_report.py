@@ -62,3 +62,24 @@ def test_incomplete_duplicate_failed_and_invalid_records_are_rejected():
                 [*rows[1:], dict(rows[0], ms=float("nan"))]]:
         with pytest.raises(ValueError):
             summarize(bad)
+
+
+def test_dense_cache_requires_a_prior_scan_of_the_same_query_in_each_session():
+    rows = matrix()
+    for row in rows:
+        row.update(dimension=1024, native_verified=True, relation_bytes=1024)
+        if row["mode"] == "hybrid":
+            step = row["step"]
+            row.update(query=("Moonstone", "lighthouse")[((step + 1) // 2) % 2],
+                       nearest_cache_hit=step >= 2, sql={} if step >= 2 else {"nearest": 250})
+    for result in summarize(reversed(rows)):
+        if result["mode"] == "hybrid":
+            assert result["nearest_cache_hits"] == 99
+            assert result["nearest_scans"] == 3
+    session = [r for r in rows if r["mode"] == "hybrid" and r["size"] == 1000 and r["session"] == 1]
+    for step, patch in [(0, {"sql": {}, "nearest_cache_hit": True}),
+                        (1, {"sql": {}, "nearest_cache_hit": True}),
+                        (3, {"nearest_cache_hit": False}), (3, {"query": "unknown"}),
+                        (3, {"sql": {"nearest": 50}})]:
+        with pytest.raises(ValueError):
+            summarize({**r, **patch} if r is session[step] else r for r in rows)
