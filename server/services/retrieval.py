@@ -4,6 +4,7 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -260,6 +261,56 @@ def memory_path(query: str, docs: list[Document]) -> tuple[str, ...]:
     return path.keys if path else ()
 
 
+# A similarity rank alone cannot supply a missing answer type. Apply these
+# constraints only to explicit questions about notes. Plain keyword browsing,
+# canon conflicts and already resolved chains retain their own selection rules.
+_QUANTITY = r"\d|[〇零一二三四五六七八九十百千万億]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)\b"
+_NOTE_FIELDS = (
+    (r"\b(?:area|square (?:feet|metres?|meters?|miles?|kilometres?))\b|広さ|面積|平方",
+     r"\b(?:square|acres?|hectares?|sq)\b|\bm2\b|平方|面積|ヘクタール"),
+    (r"\b(?:price|cost|fee|fare|salary|wage|rent|toll)\b|料金|値段|価格",
+     r"\b(?:costs?|price|paid|charges?|fee|fare|salary|wage|rent|toll|free|coins?)\b|[$€£¥]|料金|値段|価格|無料|円"),
+    (r"\b(?:how old|age)\b|何歳", r"\b(?:aged?|years? old|turned|birthday|born)\b|歳|生まれ"),
+    (r"\b(?:how deep|deepest|depth)\b|深さ", r"\b(?:deep|depth|bottom|metres?|meters?|feet|fathoms?)\b|深|底"),
+    (r"\b(?:address|postcode|zip code)\b|住所", r"\b(?:address|postcode|zip|street|avenue|road|lane|lives|resides)\b|住所|丁目|番地"),
+    (r"\b(?:password|passphrase|passcode)\b|合言葉|暗証番号", r"\b(?:password|passphrase|passcode|code word)\b|合言葉|暗証番号"),
+    (r"\b(?:verdict|ruling|sentence)\b|判決", r"\b(?:verdict|ruled|ruling|sentenc\w*|guilty|innocent|acquitt\w*|convict\w*|dismissed)\b|判決|有罪|無罪"),
+    (r"\bscore\b|得点|何点", r"\b(?:scor\w*|points?|draw|tie|goals?)\b|\d+[-:–]\d+|得点|[一二三四五六七八九十\d]点|引き分け"),
+    (r"\bhow many\b|何人", _QUANTITY + r"|\b(?:draw|tie|none|scoreless)\b|引き分け"),
+    (r"\bwho (?:built|designed|invented|created)\b|設計者は", r"\b(?:built|made|created|invented|designed|designer|architect|builder|engineer)\b|設計|建て|作った"),
+)
+
+
+def note_filter(question: str) -> Callable[[str], bool] | None:
+    text = loc.fold(question)
+    if not (question.rstrip().endswith(("?", "？")) or re.match(
+            r"^(?:who|what|when|where|why|how|which)\b", text)):
+        return None
+    # Asking why a price changed does not require a price quote.
+    if re.match(r"^(?:why|when|where)\b", text):
+        return None
+    fields = _NOTE_FIELDS
+    future = re.match(r"^who will (\w{3,})\b", text)
+    if future and future[1] not in {"have", "become", "take", "get"}:
+        fields = ((future[0], r"\b" + re.escape(future[1]) + r"\w*\b"),)
+    for field, evidence in fields:
+        if re.search(field, text):
+            anchors = tokens(re.sub(field, " ", text)) - {
+                "how", "many", "much", "does", "for", "which", "when", "have", "are", "from",
+                "and", "will", "their", "its", "with", "that", "this", "his", "her", "she", "they",
+            }
+            anchors = {t for t in anchors if len(t) > 1 and t not in {"は何", "のは", "です", "すか"}}
+
+            def matches(body: str, evidence=evidence, anchors=anchors) -> bool:
+                folded = loc.fold(body)
+                if re.search(r"\b(?:unknown|unspecified|undisclosed|not recorded)\b|不明|未定", folded):
+                    return False
+                return bool(re.search(evidence, folded) and (not anchors or anchors & tokens(body)))
+
+            return matches
+    return None
+
+
 def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded: str = "",
          trace: dict | None = None, corpus_size: int | None = None, path: tuple[str, ...] = ()) -> list[dict]:
     query = expanded or q.query
@@ -314,8 +365,11 @@ def rank(docs: list[Document], q: Query, semantic: dict[str, float], *, expanded
         trace.clear()
         trace.update(eligible=[d.key for d in docs], channels=dict(ranks), fused=shortlist,
                      reranked=reranked)
+    accepts_note = note_filter(q.query) if not path and q.kind != "library" else None
     for key in reranked:
         d = by_id[key]
+        if accepts_note and d.kind == "memory" and not accepts_note(d.body):
+            continue
         identity = rr.norm(d.body)
         cost = len((d.body + d.locator).encode())
         if identity in seen or cost > remaining:

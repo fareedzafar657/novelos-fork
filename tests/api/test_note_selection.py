@@ -1,4 +1,5 @@
 """End-to-end checks with invented places and records."""
+import pytest
 from sqlmodel import Session
 from test_finding_scope import ask
 from test_hybrid_search import root, search
@@ -6,6 +7,7 @@ from test_release_policy import approve, link, publish, setup, source, submit
 
 from server.db import engine
 from server.models import Memory
+from server.services import retrieval
 
 
 def test_explicit_notes_rank_together_without_becoming_canon(client, project):
@@ -53,3 +55,28 @@ def test_canon_paraphrase_and_missing_step(client):
     for q in ("Who steers Night Finch on holidays?", "What is the rank of the pilot of Glasswing?"):
         pack = ask(client, path, q)
         assert pack["sufficiency"]["decision"] == "abstain" and not pack.get("cited_answer")
+
+
+@pytest.mark.parametrize("question, near, other, support", [
+    ("How old is Miren?", "Miren left at dawn.", "Edo is aged twelve.", "Miren is twelve years old."),
+    ("What is the fare for Frost Ferry?", "Frost Ferry sails at five.", "Riverboat fare is free.",
+     "Frost Ferry charges two coins."),
+    ("Who will rescue the Miners?", "The Miners await help.", "Eli will rescue the pilot.",
+     "Rin will rescue the Miners."),
+    ("銀の池の広さは？", "銀の池には三羽の鳥がいる。", "湖の面積は五平方キロ。", "銀の池は十平方メートル。"),
+    ("北杯の得点は？", "北杯は昨日だった。", "南戦は三点。", "北杯は七点。"),
+])
+@pytest.mark.parametrize("mode", ["lexical", "vector", "hybrid"])
+def test_questions_need_both_topic_and_requested_information(mode, question, near, other, support):
+    q = retrieval.Query(query=question, kind="memory", mode=mode, limit=1)
+    docs = [retrieval.Document(str(i), "memory", text, "fact") for i, text in enumerate((near, other, support))]
+    scores = {"0": 0.99, "1": 0.98, "2": 0.82}
+    assert not retrieval.rank(docs[:2], q, scores)
+    assert [r["text"] for r in retrieval.rank(docs, q, scores)] == [support]
+
+
+def test_unknown_price_is_browsable_without_becoming_evidence():
+    doc = retrieval.Document("id", "memory", "Willow Barge price is unknown.", "fact")
+    ask = retrieval.Query(query="What is the Willow Barge price?")
+    assert not retrieval.rank([doc], ask, {})
+    assert retrieval.rank([doc], ask.model_copy(update={"query": "Willow Barge price"}), {})
