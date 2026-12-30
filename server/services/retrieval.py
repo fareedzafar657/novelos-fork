@@ -514,7 +514,7 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
     if (lexical_params or scope) and effective.mode != "vector":
         wanted = tokens(expanded)
         if sufficiency.multi_hop(q.query):
-            wanted.update(tokens(sufficiency.lookup(q.query)))
+            wanted.update(tokens(sufficiency.search_terms(q.query)))
     if lexical_params:
         count, rows = pg_candidates.lexical_search(s, lexical_params, wanted)
         if not count:
@@ -529,12 +529,12 @@ def search(s: Session, pid: str, q: Query, *, trace: dict | None = None) -> dict
         if not scope.unchanged(s):
             raise HTTPException(409, "Search scope changed. Run the search again.")
     claims = {d.key: d.claim for d in docs if d.claim}
-    path = sufficiency.trace_path(q.query, claims)
-    priority = path.keys if path else ()
+    selection = sufficiency.select_evidence(q.query, claims)
+    priority = selection.priority(claims)
     if not priority and effective.mode != "vector" and q.kind != "library":
         priority = memory_path(q.query, docs)
     hits = rank(docs, effective, scores, expanded=expanded, trace=trace, corpus_size=total, path=priority)
     cited = {h["id"] for h in hits if h["kind"] == "library" and h["locator"]}
-    decision = sufficiency.assess(q.query, claims, cited, path=path)
+    decision = sufficiency.assess(q.query, claims, cited, selection=selection)
     return {"sufficiency": decision, "hits": hits, "ambiguity": [],
             "coverage": coverage, "fallback": fallback and q.mode == "hybrid"}

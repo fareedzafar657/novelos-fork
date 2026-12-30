@@ -160,9 +160,9 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
     states = story.assess(s, pid, records)[0] if records else {}
     bound = {r.memory_id: states[r.id] for r in records if r.memory_id}
     memory = {d.key: d for d in docs}
-    path = sufficiency.trace_path(q.query, claims)
-    required = path.keys if path else ()
-    priority = required or retrieval.memory_path(q.query, docs)
+    selection = sufficiency.select_evidence(q.query, claims)
+    required = selection.path.keys if selection.path else ()
+    priority = selection.priority(claims) or retrieval.memory_path(q.query, docs)
     ordered = dict.fromkeys((*priority, *retrieval.ordered(scores)))
     for key in list(ordered)[:12]:
         if key in memory:
@@ -207,7 +207,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
                 claim = " ".join([title, selected["value"], *selected["aliases"]])
                 if key in required:
                     reason = f"Evidence for step {required.index(key) + 1}. " + reason
-                elif not claims[key].matches(q.query) and (not terms or not terms <= retrieval.tokens(claim)):
+                elif key not in selection.matches and (not terms or not terms <= retrieval.tokens(claim)):
                     status = "related evidence"
                     reason = "Partial match only. Leave unsupported details unknown. " + reason
                     gaps.append(f"{title} does not cover all terms in the question.")
@@ -258,7 +258,7 @@ def assemble(s: Session, pid: str, q: Inquiry, preview) -> dict:
         include("findings", finding)
     cited = {c["id"] for c in result["cards"] if c["view"] == "Canon" and c["status"] == "verified"
              and any(a["selected"] and a["locator"] and not a["superseded"] for a in c["citations"])}
-    result["sufficiency"] = sufficiency.assess(q.query, claims, cited, path=path)
+    result["sufficiency"] = sufficiency.assess(q.query, claims, cited, selection=selection)
     if result["sufficiency"]["decision"] == "supported":
         answer = cited_answers.compose(result, facts)
         if answer:

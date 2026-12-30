@@ -12,6 +12,13 @@ _QUESTIONS = (
     ("to whom does ", " belong", "owner"),
     ("who does ", " belong to", "owner"),
     ("who pilots ", "", "pilot"),
+    ("who flies ", "", "pilot"),
+    ("which pilot flies ", "", "pilot"),
+    ("what banner does ", " use", "banner"),
+    ("which banner does ", " use", "banner"),
+    ("where is ", " located", "location"),
+    ("which province contains ", "", "province"),
+    ("who trained ", "", "trained by"),
     ("who steers ", "", "pilot"),
     ("who leads ", "", "leader"),
     ("who is in command of ", "", "leader"),
@@ -37,6 +44,8 @@ _QUESTIONS = (
 def lookup(query: str) -> str:
     """Translate complete, positive question forms to explicit field lookups."""
     question = norm(query).removesuffix("?").removesuffix(".").strip().replace("’", "'")
+    if question.startswith(("what's ", "who's ")):
+        question = question.replace("'s ", " is ", 1)
     if question.startswith("describe the ") and " of " in question:
         return question.removeprefix("describe the ")
     for prefix, suffix, field in _QUESTIONS:
@@ -45,6 +54,33 @@ def lookup(query: str) -> str:
             if name:
                 return f"{field} of {name}"
     return question
+
+
+# Additional question labels for a stored field. Direction matters: a question
+# about training can have competing trainer and mentor records. Never rewrite
+# names or values, or treat a birthplace as evidence of a home town.
+_LABELS = {
+    "standard": ("banner",),
+    "location": ("site",),
+    "site": ("location",),
+    "mentor": ("trained by",),
+    "trainer": ("trained by",),
+    "hometown": ("home town",),
+    "home town": ("hometown",),
+}
+
+
+def _labels(attribute: str) -> tuple[str, ...]:
+    field = norm(attribute)
+    return (field, *_LABELS.get(field, ()))
+
+
+def search_terms(query: str) -> str:
+    """Include alternative downstream field names before SQL candidate selection."""
+    question = lookup(query)
+    fields = _fields(question)[1:]
+    alternatives = [key for key, labels in _LABELS.items() if any(f in labels for f in fields)]
+    return " ".join([question, *alternatives])
 
 
 @dataclass(frozen=True)
@@ -60,7 +96,9 @@ class Claim:
         return self.matches_lookup(lookup(query))
 
     def matches_lookup(self, question: str) -> bool:
-        field = norm(self.attribute)
+        return any(self._matches_field(question, field) for field in _labels(self.attribute))
+
+    def _matches_field(self, question: str, field: str) -> bool:
         for label in (self.subject, *self.aliases):
             name = norm(label).replace("’", "'")
             if not name or not field:
@@ -126,9 +164,26 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
         start, *fields = _fields(question)
         if len(fields) < 2:
             return None
-        if "の" in question and start and all(fields):
-            # A registered name can itself contain の. Never choose between
-            # a literal name and a shorter, independently known path root.
+        if "の" not in question and question.count(" of ") >= 2 and "'s " not in question:
+            # "site of Hall of Frost" may refer to a literal Hall of Frost.
+            # Preserve articles inside names and reject competing path roots.
+            labels = {norm(name) for item in claims.values()
+                      for name in (item.subject, *item.aliases)}
+            parts = question.split(" of ")
+            roots = []
+            for i in range(1, len(parts)):
+                name = " of ".join(parts[i:])
+                if name in labels or name.removeprefix("the ") in labels:
+                    roots.append((i, name))
+            if len(roots) > 1:
+                return Path(ambiguous=True)
+            if roots:
+                depth, start = roots[0]
+                fields = fields[-depth:]
+                if depth == 1:
+                    return None
+        elif "の" in question and start and all(fields):
+            # A registered name can itself contain の.
             labels = {norm(name) for item in claims.values()
                       for name in (item.subject, *item.aliases)}
             parts = [start, *fields]
@@ -150,9 +205,9 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
     names: dict[str, set[str]] = defaultdict(set)
     edges: dict[str, list[str]] = defaultdict(list)
     for key, item in claims.items():
-        field = norm(item.attribute)
-        if field in fields:
-            edges[field].append(key)
+        for field in _labels(item.attribute):
+            if field in fields:
+                edges[field].append(key)
         subject = norm(item.subject)
         names[subject].add(subject)
         if item.direct:
@@ -212,6 +267,28 @@ def trace_path(query: str, claims: dict[str, Claim]) -> Path | None:
     return Path(tuple(keys), answer)
 
 
+@dataclass(frozen=True)
+class Selection:
+    path: Path | None
+    matches: tuple[str, ...] = ()
+
+    def priority(self, claims: dict[str, Claim]) -> tuple[str, ...]:
+        if self.path is not None:
+            return self.path.keys
+        if len(self.matches) == 1 and claims[self.matches[0]].direct:
+            return self.matches
+        return ()
+
+
+def select_evidence(query: str, claims: dict[str, Claim]) -> Selection:
+    """Resolve against the full authorized set before card or hit limits hide alternatives."""
+    path = trace_path(query, claims)
+    if path is not None:
+        return Selection(path)
+    question = lookup(query)
+    return Selection(None, tuple(key for key, item in claims.items() if item.matches_lookup(question)))
+
+
 def clarify() -> dict:
     return {"decision": "clarify", "reason": "Clarify the subject or attribute before answering."}
 
@@ -220,9 +297,9 @@ def abstain(reason: str = "No eligible canon evidence. Leave the answer unknown.
     return {"decision": "abstain", "reason": reason}
 
 
-def assess(query: str, claims: dict[str, Claim], packed: set[str], *, path: Path | None = None) -> dict:
-    if path is None:
-        path = trace_path(query, claims)
+def assess(query: str, claims: dict[str, Claim], packed: set[str], *, selection: Selection | None = None) -> dict:
+    selection = selection or select_evidence(query, claims)
+    path = selection.path
     if path is not None:
         if path.truncated:
             return abstain("Traversal limit reached. Ask a narrower question.")
@@ -234,8 +311,7 @@ def assess(query: str, claims: dict[str, Claim], packed: set[str], *, path: Path
             return abstain("The results omit a required citation. Increase the evidence budget.")
         return {"decision": "supported", "id": path.keys[-1], "path": list(path.keys), "answer": path.answer,
                 "reason": "Each step has a direct citation. Only the requested field is supported."}
-    question = lookup(query)
-    matches = [key for key, item in claims.items() if item.matches_lookup(question)]
+    matches = selection.matches
     if len(matches) > 1:
         return clarify()
     if not matches:
