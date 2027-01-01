@@ -27,6 +27,9 @@ from sqlmodel import Session, col, select
 from .. import events
 from ..models import Connection, Memory
 from ..models.base import now
+from ..services import access, story_evidence
+from ..services import dispatch_policy as dispatch
+from ..services.memory_terms import RELATED_WEIGHT, related_terms
 
 KINDS = ("fact", "decision", "preference", "episode", "summary", "style", "research", "reflection")
 MAX_CANDIDATES = 500
@@ -59,7 +62,7 @@ def tokens(text: str) -> list[str]:
 _embed_disabled = False
 
 
-def _embed(session: Session, text: str) -> list[float] | None:
+def _embed(session: Session, text: str, project_id: str) -> list[float] | None:
     """Embedding from a local Ollama model, or None (fast, silent fallback)."""
     global _embed_disabled
     if _embed_disabled or os.environ.get("NOVEL_OS_NO_EMBED"):
@@ -67,15 +70,26 @@ def _embed(session: Session, text: str) -> list[float] | None:
     conn = session.exec(select(Connection).where(Connection.is_default == True)).first()  # noqa: E712
     if not conn or conn.provider != "ollama":
         return None
+    # A transaction already writing this SQLite book cannot reserve on a second connection.
+    # Defer optional enrichment instead of blocking the author or committing their work.
+    db = session.connection()
+    if db.dialect.name == "sqlite" and getattr(db.connection.driver_connection, "in_transaction", False):
+        return None
     base = (conn.base_url or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
     model = os.environ.get("NOVEL_OS_EMBED_MODEL", "nomic-embed-text")
     try:
         req = urllib.request.Request(f"{base}/api/embed", data=json.dumps({"model": model, "input": text[:4000]}).encode(),  # noqa: S310 - local provider
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as r:  # noqa: S310 - local provider
+        with (
+            dispatch.attempt("ollama", "embedding", project=project_id, model=model,
+                             background=True, base=base, input_bytes=len(text[:4000].encode())),
+            urllib.request.urlopen(req, timeout=3) as r,  # noqa: S310 - configured provider
+        ):
             data = json.loads(r.read())
         vec = (data.get("embeddings") or [None])[0]
         return vec if vec else None
+    except dispatch.Denied:
+        return None
     except Exception:
         _embed_disabled = True
         return None
@@ -96,10 +110,13 @@ def remember(session: Session, project_id: str, kind: str, content: str, agent_i
              chapter: int | None = None, source: str = "", importance: float = 0.5,
              pinned: bool = False, commit: bool = True, valid_from: int | None = None) -> Memory:
     content = (content or "").strip()
+    protected = access.policy(session, project_id)
+    if protected and agent_id:
+        access.active_agent(session, project_id, agent_id)
     m = Memory(project_id=project_id, agent_id=agent_id, kind=kind if kind in KINDS else "fact",
                content=content, chapter=chapter, source=source,
                importance=max(0.0, min(1.0, float(importance))), pinned=pinned,
-               embedding=_embed(session, content),
+               embedding=None if protected else _embed(session, content, project_id),
                valid_from_chapter=max(0, valid_from if valid_from is not None else (chapter or 0)))
     session.add(m)
     if commit:
@@ -156,18 +173,19 @@ def score_memories(cands: list[Memory], query: str, chapter: int | None = None,
     n = len(docs) or 1
     avg_len = (sum(sum(d.values()) for d in docs) / n) or 1.0
     df: Counter[str] = Counter()
-    for d in docs:
-        df.update(set(d) & q)
+    related = [related_terms(q, d.keys()) for d in docs]
+    for d, extra in zip(docs, related, strict=True):
+        df.update((set(d) & q) | extra)
     k1, b = 1.2, 0.75
     raw = []
-    for d in docs:
+    for d, extra in zip(docs, related, strict=True):
         dl = sum(d.values()) or 1
         s = 0.0
-        for t in q:
-            tf = d.get(t, 0)
-            if tf:
-                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
-                s += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avg_len))
+        for t in sorted((q & d.keys()) | extra):
+            tf = d.get(t, 1)
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+            weight = RELATED_WEIGHT if t in extra else 1.0
+            s += weight * idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avg_len))
         raw.append(s)
     top = max(raw) if raw and max(raw) > 0 else 1.0
     t_now = now()
@@ -191,10 +209,20 @@ def score_memories(cands: list[Memory], query: str, chapter: int | None = None,
 
 def recall(session: Session, project_id: str, query: str, agent_id: str | None = None,
            chapter: int | None = None, k: int = 12, touch: bool = True,
-           as_of: int | None = None) -> list[Memory]:
+           as_of: int | None = None, *, local_only: bool = False) -> list[Memory]:
     """Ranked memories. as_of is a chapter cut: only facts valid at that chapter
     are considered. None means the present (superseded facts are left out)."""
-    stmt = select(Memory).where(Memory.project_id == project_id)
+    p = access.policy(session, project_id)
+    if p:
+        scope = access.scope_for(session, p, agent_id, chapter)
+        cands = access.memories(session, scope)
+        rules = [m for m in cands if access.mandatory(m)]
+        access.budget(query, *(m.content for m in rules))
+        optional = [m for m in cands if not access.mandatory(m)]
+        ranked = score_memories(optional, query, scope.time)
+        return rules + [m for _, m in ranked[:max(0, k - len(rules))]]
+    stmt = select(Memory).where(Memory.project_id == project_id,
+                                col(Memory.id).not_in(story_evidence.unavailable(session, project_id, as_of if as_of is not None else chapter)))
     if agent_id:
         stmt = stmt.where(or_(col(Memory.agent_id) == None, col(Memory.agent_id) == agent_id))  # noqa: E711
     else:
@@ -204,8 +232,24 @@ def recall(session: Session, project_id: str, query: str, agent_id: str | None =
     cands = list(session.exec(stmt).all())
     if not cands:
         return []
-    qvec = _embed(session, query) if any(m.embedding for m in cands) else None
-    picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
+    from ..services import retrieval
+
+    if not local_only and retrieval.active(session, project_id, "memory") and query.strip():
+        # Only rank the original time- and agent-filtered candidate set.
+        request = retrieval.Query(query=query.strip()[:600], mode="hybrid", kind="memory",
+                                  chapter=as_of if as_of is not None else chapter, agent=agent_id or "",
+                                  limit=min(30, max(1, k)), budget=16000)
+        response = retrieval.search(session, project_id, request)
+        order = {hit["id"]: i for i, hit in enumerate(response["hits"])}
+        baseline = [m for _, m in score_memories(cands, query, chapter)]
+        # Catch matching memories outside the legacy prefilter without expanding agent access.
+        missing = set(order) - {m.id for m in baseline}
+        if missing:
+            baseline.extend(session.exec(stmt.where(col(Memory.id).in_(missing))).all())
+        picked = sorted(baseline, key=lambda m: order.get(m.id, len(order)))[:k]
+    else:
+        qvec = _embed(session, query, project_id) if not local_only and any(m.embedding for m in cands) else None
+        picked = [m for _, m in score_memories(cands, query, chapter, qvec)[:k]]
     if touch and picked:
         ts = now()
         for m in picked:

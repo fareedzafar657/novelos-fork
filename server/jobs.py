@@ -23,6 +23,7 @@ from . import events
 from .db import engine, session_scope
 from .models import Run
 from .models.base import now
+from .services import access, dispatch_policy, provider_capabilities
 
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-agent")
 
@@ -33,7 +34,8 @@ _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="novel-os-agent")
 # on resume and on retry. Retry re-submits with the same input (and the checkpoint, so a failed
 # draft continues from its last saved beat).
 
-RESUMABLE = frozenset({"draft", "import"})
+RESUMABLE = frozenset({"draft", "import", "index"})
+_index_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="novel-os-index")
 MAX_RESUMES = 2
 
 Builder = Callable[[Run], Callable[[str], dict]]
@@ -111,6 +113,8 @@ def cancel(run_id: str) -> str | None:
             return None
         project_id, status = run.project_id, run.status
         if status == "queued":
+            if run.task == "check":
+                run.output = {"status": "INCOMPLETE", "coverage": {"deterministic": "skipped", "model": "cancelled"}}
             run.status = "cancelled"
             run.error = "Stopped by the author"
             run.finished_at = now()
@@ -135,7 +139,7 @@ def submit(project_id: str, task: str, fn: Callable[[str], dict], *, agent_id: s
         s.commit()
         s.refresh(run)
     events.publish(project_id, "run.updated", {"id": run.id, "status": run.status, "task": task})
-    _pool.submit(_execute, run.id, project_id, fn)
+    (_index_pool if task == "index" else _pool).submit(_execute, run.id, project_id, fn)
     return run
 
 
@@ -143,7 +147,7 @@ def _dispatch(run: Run, fn: Callable[[str], dict], inline: bool) -> None:
     if inline:
         _execute(run.id, run.project_id, fn)
     else:
-        _pool.submit(_execute, run.id, run.project_id, fn)
+        (_index_pool if run.task == "index" else _pool).submit(_execute, run.id, run.project_id, fn)
 
 
 def retry(old: Run, *, inline: bool = False) -> Run:
@@ -190,6 +194,11 @@ def _set(run_id: str, **fields) -> Run:
         run = s.get(Run, run_id)
         if run is None:
             raise LookupError(f"run {run_id} not found")
+        if run.task == "check" and fields.get("status") in ("cancelled", "failed"):
+            coverage = {"deterministic": "skipped", **(run.output or {}).get("coverage", {})}
+            run.output = {**(run.output or {}), "status": "INCOMPLETE",
+                          "coverage": {**coverage, "model": fields["status"]}}
+            fields["error"] = "Continuity review " + fields["status"]
         for k, v in fields.items():
             setattr(run, k, v)
         s.add(run)
@@ -215,16 +224,35 @@ def _execute(run_id: str, project_id: str, fn: Callable[[str], dict]) -> None:
     events.publish(project_id, "run.updated", {"id": run_id, "status": "running"})
     try:
         check(run_id)
-        out = fn(run_id) or {}
+        # Covers queued, retried and resumed work, including workers without an agent.
+        with Session(engine()) as s:
+            protected = access.policy(s, project_id) is not None
+            current = s.get(Run, run_id)
+            task = current.task if current else ""
+            agent = current.agent_id if current else None
+        if protected:
+            _set(run_id, status="failed", error=access.UNAVAILABLE, finished_at=now())
+            events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
+            return
+        job = dispatch_policy.current.set(dispatch_policy.Job(project_id, run_id, agent or ""))
+        token = provider_capabilities.active_task.set(task)
+        try:
+            out = fn(run_id) or {}
+        finally:
+            provider_capabilities.active_task.reset(token)
+            dispatch_policy.current.reset(job)
         _set(run_id, status="done", output=out, finished_at=now())
         events.publish(project_id, "run.updated", {"id": run_id, "status": "done"})
+    except dispatch_policy.Denied as exc:
+        _set(run_id, status="failed", error=str(exc), output={"status": "paused"}, finished_at=now())
+        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
     except Cancelled:
         _set(run_id, status="cancelled", error="Stopped by the author", finished_at=now())
         events.publish(project_id, "run.updated", {"id": run_id, "status": "cancelled"})
     except Exception as e:
         traceback.print_exc()
         _set(run_id, status="failed", error=f"{type(e).__name__}: {e}", finished_at=now())
-        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed", "error": str(e)})
+        events.publish(project_id, "run.updated", {"id": run_id, "status": "failed"})
     finally:
         with _cancel_lock:
             _cancelled.discard(run_id)

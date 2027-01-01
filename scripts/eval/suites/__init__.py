@@ -14,6 +14,9 @@ SUITE_MODULES: dict[str, str] = {
     "beat_adherence": "beat_adherence",
     "judge": "judge_history",
     "cost": "cost",
+    "retrieval": "retrieval",
+    "writing_quality": "writing_quality",
+    "workspace": "workspace",
 }
 
 Suite = Callable[[Meter], dict]

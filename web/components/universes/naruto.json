@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "name": "Naruto",
+  "description": "Starter terminology for a shinobi setting. Review these labels before linking a book.",
+  "aliases": [
+    { "alias": "Konoha", "target": "Konohagakure" },
+    { "alias": "Hidden Leaf", "target": "Konohagakure" },
+    { "alias": "Suna", "target": "Sunagakure" }
+  ]
+}

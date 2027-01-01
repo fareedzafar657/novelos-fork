@@ -22,6 +22,7 @@ from . import auth, desktop_auth, events, routers
 from .config import settings
 from .db import init_db
 from .recovery import recover_interrupted
+from .services.dispatch_policy import Denied
 from .uploads import UploadLimitMiddleware
 
 VERSION = "0.0.1"
@@ -65,6 +66,7 @@ def _upload_limits() -> list[tuple[str, int]]:
     from .voice.ingest import MAX_UPLOAD_BYTES as VOICE_BYTES
 
     return [
+        (r"/api/sources/(book|library)/[^/]+/register", IMPORT_BYTES),
         (r"/api/projects/import(/preview|/start)?", IMPORT_BYTES),
         (r"/api/projects/restore", MAX_BACKUP_BYTES),
         (r"/api/projects/[^/]+/media", MEDIA_BYTES),
@@ -77,6 +79,11 @@ def create_app(*, desktop_token: str | None = None,
     """The API. With `desktop_token` (the desktop engine), /api needs that token and the
     web/Docker access rules (password, local-only) are not used at all."""
     app = FastAPI(title="Novel OS", version=VERSION, lifespan=lifespan)
+
+    @app.exception_handler(Denied)
+    async def dispatch_denied(request: Request, exc: Denied):
+        return JSONResponse({"detail": str(exc)}, status_code=403)
+
     if desktop_token is None:
         @app.middleware("http")
         async def access_control(request: Request, call_next):

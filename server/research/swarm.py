@@ -28,8 +28,11 @@ from sqlmodel import Session, col, select
 
 from .. import events, jobs, llm
 from ..db import engine, session_scope
-from ..models import Memory, Project, ResearchSource, ResearchTask
+from ..models import Project, ResearchSource, ResearchTask
 from ..models.base import now
+from ..services import dispatch_policy as dispatch
+from ..services import provider_capabilities
+from ..services import story_evidence as story
 from . import browser
 from . import search as search_mod
 
@@ -98,9 +101,14 @@ def parse_json(text: str, want: type = list):
 
 
 def _ask(system: str, user: str, max_tokens: int = 1500) -> str:
-    with Session(engine()) as s:
-        text, _route, _model = llm.complete(s, system, user, max_tokens=max_tokens)
-    return text or ""
+    # Page readers run on a second pool that does not inherit the parent job's context.
+    token = provider_capabilities.active_task.set("research")
+    try:
+        with Session(engine()) as s:
+            text, _route, _model = llm.complete(s, system, user, max_tokens=max_tokens)
+        return text or ""
+    finally:
+        provider_capabilities.active_task.reset(token)
 
 
 def _update(task_id: str, project_id: str, **fields) -> None:
@@ -222,9 +230,11 @@ def run_task(task_id: str) -> dict:
         return _pipeline(task_id, pid, question, chapter, context)
     except Cancelled:
         return {"cancelled": True}
-    except Exception as e:
+    except Exception as exc:
+        # Only a known, actionable setup error is safe to put in a progress event.
+        reason = "Research failed: no model configured" if str(exc) == "no model configured" else "Research failed"
         with suppress(Cancelled):
-            _update(task_id, pid, status="failed", progress=f"Failed: {e}"[:300], finished_at=now())
+            _update(task_id, pid, status="failed", progress=reason, finished_at=now())
         raise
     finally:
         _active.pop(task_id, None)
@@ -233,19 +243,34 @@ def run_task(task_id: str) -> dict:
 def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, context: str) -> dict:
     _update(task_id, pid, status="browsing", progress="Planning the search")
     subs = plan(question, context)
-    _update(task_id, pid, progress=f"Searching {len(subs)} angles: " + "; ".join(subs)[:220])
+    _update(task_id, pid, progress=f"Searching {len(subs)} angles")
 
     workers = min(MAX_WORKERS, len(subs))
     _active[task_id] = workers
 
     def do_search(q: str) -> list[dict]:
         try:
-            return search_mod.search(q, RESULTS_PER_QUERY)
+            provider = search_mod.provider_name()
+            with dispatch.attempt(provider, "web", project=pid, task="research", background=True,
+                                  input_bytes=len(q.encode())):
+                return search_mod.search(q, RESULTS_PER_QUERY)
+        except dispatch.Denied:
+            raise
         except Exception:
             return []
 
+    # Pool threads do not inherit the parent run, scope or cancellation context.
+    job = dispatch.current.get() or dispatch.Job(pid, task_id)
+
+    def scoped(fn, item):
+        token = dispatch.current.set(job)
+        try:
+            return fn(item)
+        finally:
+            dispatch.current.reset(token)
+
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="research-search") as pool:
-        results = list(pool.map(do_search, subs))
+        results = list(pool.map(lambda q: scoped(do_search, q), subs))
 
     seen: set[str] = set()
     plan_pages: list[tuple[str, str]] = []  # (sub-query, url)
@@ -269,22 +294,25 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
         with counter_lock:
             counter["n"] += 1
             n = counter["n"]
-        _update(task_id, pid, progress=f"Reading {domain(url)}, {n} of {total} pages")
+        _update(task_id, pid, progress=f"Reading page {n} of {total}")
         try:
-            page = browser.fetch(url)
+            with dispatch.attempt("browser", "web", project=pid, task="research", background=True, manuscript=False):
+                page = browser.fetch(url)
         except browser.FetchError:
             return []
         if not page.text.strip():
             return []
         try:
             return extract_findings(question, q, page)
+        except dispatch.Denied:
+            raise
         except Exception:
             return []
 
     findings: list[dict] = []
     if plan_pages:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="research-read") as pool:
-            for got in pool.map(read, plan_pages):
+            for got in pool.map(lambda item: scoped(read, item), plan_pages):
                 findings.extend(got)
     _check(task_id)
 
@@ -298,12 +326,12 @@ def _pipeline(task_id: str, pid: str, question: str, chapter: int | None, contex
         if not t or t.status == "cancelled":
             raise Cancelled()
         for f in findings:
-            s.add(ResearchSource(task_id=task_id, url=f["url"], title=f["title"][:300],
-                                 excerpt=f["excerpt"], note=f["claim"], reliability=f["reliability"]))
-            if f["reliability"] >= MEMORY_THRESHOLD:
-                s.add(Memory(project_id=pid, agent_id=None, kind="research", chapter=chapter,
-                             content=f"{f['claim']} (source: {domain(f['url'])})",
-                             source=f"research:{task_id}", importance=f["reliability"]))
+            item = ResearchSource(task_id=task_id, url=f["url"], title=f["title"][:300],
+                                  excerpt=f["excerpt"], note=f["claim"], reliability=f["reliability"])
+            s.add(item)
+            story.capture(s, pid, f"{item.note} (source: {domain(item.url)})", "research",
+                          f"research:{task_id}", chapter, [story.research_ref(item)], kind="research",
+                          importance=item.reliability, approved=False if item.reliability < MEMORY_THRESHOLD else None)
         t.summary = summary
         t.status = "done"
         domains = len({domain(f["url"]) for f in findings})

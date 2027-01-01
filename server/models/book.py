@@ -39,13 +39,25 @@ class Chapter(SQLModel, table=True):
     status: str = "planned"
     synopsis: str = ""
     beats: list = json_field([])
+    origins: dict = json_field()
     # Canonical text (Markdown) and the editor document (ProseMirror JSON).
     text: str = ""
     doc: dict = json_field()
     word_count: int = 0
     target_words: int = 3000
     assigned_agent_id: str | None = Field(default=None, foreign_key="agent.id", nullable=True)
+    revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    last_write: str | None = None
+    recovery_at: datetime | None = None
     updated_at: datetime = Field(default_factory=now)
+
+
+class DirectorPlan(SQLModel, table=True):
+    """Book-private outline history, approvals and accepted unit cursor."""
+
+    chapter_id: str = Field(primary_key=True, foreign_key="chapter.id", ondelete="CASCADE")
+    serial: int = 0
+    state: dict = json_field()
 
 
 class ChapterVersion(SQLModel, table=True):
@@ -55,10 +67,13 @@ class ChapterVersion(SQLModel, table=True):
 
     id: str = id_field()
     chapter_id: str = fk("chapter")
+    doc: dict = json_field()
+    origins: dict = json_field()
     # outline | draft | revision | edit | snapshot | final
     kind: str = "snapshot"
     text: str = ""
     word_count: int = 0
+    automatic: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
     produced_by: str = "author"  # author | agent:<id>
     model: str = ""
     note: str = ""

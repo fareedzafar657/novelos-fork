@@ -11,14 +11,15 @@ export async function createBook(request: APIRequestContext, title: string): Pro
   return (await res.json()).id as string;
 }
 
+// Retry connection resets only on read-only polling. HTTP errors still fail the test.
 export async function getChapter(request: APIRequestContext, projectId: string, n: number): Promise<ChapterInfo> {
-  const res = await request.get(`/api/projects/${projectId}/chapters/${n}`);
+  const res = await request.get(`/api/projects/${projectId}/chapters/${n}`, { maxRetries: 2 });
   expect(res.ok(), await res.text()).toBeTruthy();
   return res.json();
 }
 
 export async function stages(request: APIRequestContext, projectId: string, n: number): Promise<StageInfo[]> {
-  const res = await request.get(`/api/projects/${projectId}/chapters/${n}/agent-status`);
+  const res = await request.get(`/api/projects/${projectId}/chapters/${n}/agent-status`, { maxRetries: 2 });
   expect(res.ok(), await res.text()).toBeTruthy();
   return (await res.json()).stages as StageInfo[];
 }

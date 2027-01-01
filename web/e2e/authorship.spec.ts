@@ -1,0 +1,45 @@
+import { expect, test } from "@playwright/test";
+import { createBook, getChapter } from "./helpers";
+
+test("authorship follows pasted, classified and partially accepted prose", async ({ request, page }) => {
+  page.setDefaultTimeout(25_000);
+  const id = await createBook(request, "Authorship");
+  const text = "One lesson.";
+  expect((await request.post(`/api/projects/${id}/chapters`, { data: { text } })).ok()).toBeTruthy();
+  await page.goto(`/p/${id}/write/1`);
+  const editor = page.locator(".prose-book");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(editor).toHaveText(text);
+  await editor.press("Control+End");
+  await editor.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", " More work.");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(editor).toHaveText(text + " More work.");
+  await button("Authorship").click();
+  await expect(page.getByText(/2 weighted words .*unknown 2/)).toBeVisible();
+  await page.getByRole("combobox", { name: "Origin", exact: true }).selectOption("mixed");
+  await page.getByLabel("Eligible for Voice DNA").check();
+  await page.getByLabel("Weight %").fill("75");
+  await button("Save classification").click();
+  await expect(button("Save classification")).toHaveCount(0);
+  await button("Authorship").click();
+  await expect(page.getByText(/3 weighted words .*mixed 4/)).toBeVisible();
+  await button("Authorship").click();
+  await page.getByLabel("Writing mode").selectOption("copilot");
+  await editor.press("Control+End");
+  await button("Suggest continuation").click();
+  await page.getByText("Accept part of the preview").click();
+  const proposed = page.getByLabel("Proposed passage");
+  const piece = (await proposed.inputValue()).slice(0, 5);
+  await proposed.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 5));
+  await button("Accept selected text").click();
+  await expect(editor).toHaveText(text + " More work." + piece);
+  await editor.press("Control+End");
+  await page.keyboard.type(" Later.");
+  await button("Authorship").click();
+  await button("Undo accepted edit").click();
+  await expect(editor).toHaveText(text + " More work. Later.");
+  expect((await getChapter(request, id, 1)).text).toBe(text + " More work. Later.");
+});

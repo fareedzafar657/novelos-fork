@@ -6,6 +6,7 @@ Every table is classified in TABLE_CLASSES:
   project    belongs to one book: exported and restored, ids remapped.
   instance   machine-level settings (provider connections, role routing): exported without
              secrets, and on restore only added when the local instance lacks that key.
+  local      durable permissions and audit data. Portable archives cannot grant access.
   ephemeral  runs, rendered audio and continuity scan caches (derived, rebuilt on
              demand): never exported. A test fails when a new table is added without a class.
 
@@ -33,6 +34,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
 
 from ..config import settings
+from ..models.access import ProjectAccess
 from ..models.agents import Agent, Memory, Message, Thread
 from ..models.audio_extra import AudioCast, AudioTrack, Pronunciation
 from ..models.base import new_id, now
@@ -69,12 +71,45 @@ FORMAT_VERSION = 2
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
 BOOK_JSON = "book.json"
 
-PROJECT, INSTANCE, EPHEMERAL = "project", "instance", "ephemeral"
+PROJECT, INSTANCE, EPHEMERAL, LOCAL = "project", "instance", "ephemeral", "local"
 
 # Every SQLModel table, by table name, with its class. tests/api/test_backup_tables.py fails
 # when a table is added to server/models without an entry here.
 TABLE_CLASSES: dict[str, str] = {
     "project": PROJECT,
+    "projectaccess": LOCAL,
+    "disclosure": LOCAL,
+    "dispatchconfig": LOCAL,
+    "dispatchattempt": LOCAL,
+    "retentionrecord": LOCAL,
+    # Shared libraries and pins belong to workspace recovery, never a portable book.
+    "manuscriptreview": LOCAL,
+    "voicelayer": LOCAL,
+    "mergegroup": LOCAL,
+    "storybranch": LOCAL,
+    "worldtimeline": LOCAL,
+    "directorplan": LOCAL,
+    "readingshelf": LOCAL,
+    "findingreview": LOCAL,
+    "indexgeneration": LOCAL,
+    "indexvector": LOCAL,
+    "storyrecord": LOCAL,
+    "storypolicy": LOCAL,
+    "bookreview": LOCAL,
+    "evidenceclaim": LOCAL,
+    "evidencemanifest": LOCAL,
+    "reviewpolicy": LOCAL,
+    "languageprofile": LOCAL,
+    "translation": LOCAL,
+    "sourceasset": LOCAL,
+    "sourcepreview": LOCAL,
+    "visualreview": LOCAL,
+    "sourcereceipt": LOCAL,
+    "universe": LOCAL,
+    "universerelease": LOCAL,
+    "universesnapshot": LOCAL,
+    "universeruleset": LOCAL,
+    "universemembership": LOCAL,
     "agent": PROJECT,
     "memory": PROJECT,
     "thread": PROJECT,
@@ -164,7 +199,7 @@ EPHEMERAL_REFS = {("message", "run_id"), ("suggestion", "run_id"), ("guardianfin
 MEDIA_SHA = re.compile(r"^[0-9a-f]{64}$")
 AUDIO_SUFFIX = ".mp3"
 # Strings that hold a row id after a prefix: "message:<id>", "agent:<id>", ...
-_PREFIXED_ID = re.compile(r"^(message|research|codex|beta|retcon|agent):([^\s:]+)$")
+_PREFIXED_ID = re.compile(r"^(message|research|codex|beta|retcon|agent|exemption):([^\s:]+)$")
 _HEX_ID = re.compile(r"[0-9a-f]{16}")
 # Zip-bomb and runaway-import limits. Sizes are checked against ZipInfo.file_size for an
 # early refusal, then enforced on the bytes actually inflated, since headers can lie.
@@ -233,6 +268,11 @@ def _rows(session: Session, project_id: str) -> dict[str, list[dict]]:
         else:
             parent, col = cast(tuple[str, str], owner)
             q = select(model).where(getattr(model, col).in_(ids[parent]))
+        if model is Memory:
+            # Derived memories would lose their live support checks in a portable book.
+            from ..models import StoryRecord
+
+            q = q.where(~select(StoryRecord.id).where(StoryRecord.memory_id == Memory.id).exists())
         rows = session.exec(q).all()
         ids[key] = [r.id for r in rows]
         out[key] = [_export_row(_table(model).name, r) for r in rows]
@@ -243,6 +283,8 @@ def build_backup(session: Session, project_id: str) -> bytes:
     p = session.get(Project, project_id)
     if p is None:
         raise ValueError("Project not found")
+    if session.exec(select(ProjectAccess).where(ProjectAccess.project_id == project_id)).first():
+        raise ValueError("Protected books require a policy-aware backup.")
     book: dict[str, Any] = {"format_version": FORMAT_VERSION, "exported_at": now().isoformat(),
                             "project": p.model_dump(mode="json"), **_rows(session, project_id)}
     buf = io.BytesIO()
@@ -308,11 +350,23 @@ def _remap_row(model: type[SQLModel], r: dict, old_pid: str, idmap: dict[str, st
         else:
             return None  # a required reference points at nothing in this backup: drop the row
 
-    if tname == "memory":
+    if tname == "agent":
+        # Legacy cast settings round-trip. Never import explicit automatic grants.
+        grants = out.get("grants") or {}
+        out["grants"] = {k: v if v == "feedback" else "propose" for k, v in grants.items()
+                         if k in {"draft", "edit", "revise", "handoff", "draft_facts"} and v is not None}
+    elif tname == "memory":
         if out.get("source"):
             out["source"] = _remap_text(out["source"], idmap)
         sup = out.get("superseded_by")
         out["superseded_by"] = idmap.get(sup) if sup else None
+    elif tname == "voicesample":
+        out["chapter_key"] = idmap.get(out.get("chapter_key") or "", "")
+    elif tname == "voiceprofile":
+        out["origin_sources"] = {
+            ("sample/" + idmap.get(k[7:], k[7:]) if k.startswith("sample/") else idmap.get(k,k)): v
+            for k,v in (out.get("origin_sources") or {}).items()
+        }
     elif tname == "chapterversion":
         d = out.get("draft_id")
         out["draft_id"] = idmap.get(d) if d else None
@@ -355,6 +409,8 @@ def restore_backup(session: Session, data: bytes) -> Project:
     if not isinstance(pjson, dict) or not isinstance(pjson.get("id"), str) or not pjson["id"]:
         raise RestoreError("This backup has no valid project section")
     total_rows = 0
+    if book.get("access") or book.get("disclosures"):
+        raise RestoreError("Protected backups require a policy-aware restore.")
     for key, _model, _owner in TABLES:
         rows = book.get(key) or []
         if not isinstance(rows, list):
@@ -371,6 +427,9 @@ def restore_backup(session: Session, data: bytes) -> Project:
 
     # Pre-assign a new id to every row of every table, so references resolve whatever the order.
     old_pid = pjson["id"]
+    from ..services.retention import withdrawn
+    if withdrawn(session, old_pid):
+        raise RestoreError("Access was withdrawn for this book. This portable backup cannot restore it.")
     idmap: dict[str, str] = {old_pid: new_id()}
     kind_of: dict[str, str] = {old_pid: "project"}
     for key, model, _owner in TABLES:

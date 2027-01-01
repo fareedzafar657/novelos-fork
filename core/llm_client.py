@@ -241,6 +241,63 @@ CLI_BINARIES = {
 # CLIs whose non-interactive mode streams JSON events; the others return one text answer.
 STREAMING_CLIS = {"codex_cli", "cursor_cli", "gemini_cli"}
 
+
+def find_cli(binary: str) -> str | None:
+    """Use the same resolver for offers, diagnostics and execution. Never launch a probe here."""
+    found = shutil.which(binary)
+    if found or binary not in ("codex", "claude"):
+        return found
+    folders = []
+    if os.name == "nt":
+        local = os.getenv("LOCALAPPDATA", "")
+        roaming = os.getenv("APPDATA", "")
+        if binary == "codex" and os.path.isabs(local):
+            folders.append(os.path.join(local, "Programs", "OpenAI", "Codex", "bin"))
+        if os.path.isabs(roaming):
+            folders.append(os.path.join(roaming, "npm"))
+    folders.append(os.path.normpath(os.path.expanduser("~/.local/bin")))
+    if os.name != "nt":
+        folders.extend(["/opt/homebrew/bin", "/usr/local/bin"])
+    for folder in folders:
+        if os.path.isabs(folder):
+            for ext in ((".exe", ".cmd") if os.name == "nt" else ("",)):
+                path = shutil.which(os.path.join(folder, binary + ext))
+                if path:
+                    return path
+    return None
+
+
+def cli_login_status(provider: str) -> str:
+    """Explicit status action only. Never return account details or CLI output."""
+    if provider not in ("codex_cli", "claude_cli"):
+        return "unsupported"
+    codex = provider == "codex_cli"
+    exe = find_cli("codex" if codex else "claude")
+    if not exe:
+        return "missing"
+    args = ["login", "status"] if codex else ["auth", "status", "--json"]
+    try:
+        proc = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", timeout=5,
+                              env=_cli_env("codex_cli" if codex else "claude"))
+        if codex:
+            output = (proc.stdout + " " + proc.stderr).strip().lower()
+            if output.startswith("not logged in"):
+                return "signed_out"
+            if proc.returncode == 0 and output.startswith("logged in"):
+                return "signed_in"
+        else:
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict) and isinstance(data.get("loggedIn"), bool):
+                if not data["loggedIn"]:
+                    return "signed_out"
+                if proc.returncode == 0:
+                    return "signed_in"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
 _NON_INTERACTIVE_PREAMBLE = (
     "You are operating as a non-interactive text-generation engine, not a "
     "conversational assistant. Follow the ROLE and TASK below exactly and "
@@ -380,6 +437,21 @@ class LLMError(RuntimeError):
     """Raised when the LLM call cannot be made or fails."""
 
 
+def _claude_failure(detail: str) -> LLMError:
+    """CLI errors may echo prompts. Preserve only actionable categories."""
+    lower = detail.lower()
+    for markers, message in (
+        (("not logged in", "login", "auth", "401", "403", "sign in"), "Authentication failed. Check claude login."),
+        (("context length", "context_length", "too long", "context window"), "Prompt is too long."),
+        (("rate limit", "429", "usage limit"), "Rate limited."),
+        (("invalid model", "unknown model", "model not found"), "Model not found."),
+        (("timed out", "connection"), "Connection failed."),
+    ):
+        if any(marker in lower for marker in markers):
+            return LLMError(f"Claude Code CLI: {message}")
+    return LLMError("Claude Code CLI request failed. Check the CLI in a terminal.")
+
+
 # --------------------------------------------------------------------------- client
 
 class LLMClient:
@@ -408,6 +480,8 @@ class LLMClient:
         self._explicit_api_key = api_key
         # None leaves each provider at its own default.
         self.temperature = temperature
+        # Opt-in for a single non-streaming OpenAI-compatible client.
+        self.response_format: dict | None = None
         self.timeout = llm_timeout()
         # Token usage of the most recent completion: {"input": int, "output": int}.
         self.last_usage: dict = {}
@@ -435,10 +509,11 @@ class LLMClient:
                 return alias
         if os.environ.get("NOVEL_OS_API_KEY") and os.environ.get("NOVEL_OS_BASE_URL"):
             return "openai_compatible"
-        # No paid key anywhere fall back to the Claude Code CLI if it's installed,
-        # so subscription users get zero-config, zero-cost generation.
-        if shutil.which("claude"):
+        # Preserve Claude preference when both login clients are installed.
+        if find_cli("claude"):
             return "claude_cli"
+        if find_cli("codex"):
+            return "codex_cli"
         raise LLMError(
             "No LLM provider configured. Set NOVEL_OS_LLM_PROVIDER and a key, or "
             "one of: ANTHROPIC_API_KEY, OPENAI_API_KEY, AZURE_OPENAI_API_KEY, "
@@ -501,7 +576,7 @@ class LLMClient:
 
     def _build_claude_cli(self) -> str:
         """Locate the Claude Code CLI. The 'backend' is just the path to the binary."""
-        cli = shutil.which("claude")
+        cli = find_cli("claude")
         if not cli:
             raise LLMError(
                 "The Claude Code CLI ('claude') was not found on PATH. Install it from "
@@ -511,7 +586,7 @@ class LLMClient:
 
     def _build_cli_binary(self, name: str) -> str:
         binary, label, install = CLI_BINARIES[name]
-        cli = shutil.which(binary)
+        cli = find_cli(binary)
         if not cli:
             raise LLMError(f"The {label} ('{binary}') was not found on PATH. {install}")
         return cli
@@ -625,7 +700,7 @@ class LLMClient:
             session = boto3.Session(profile_name=profile, region_name=region)
             return session.client("bedrock-runtime", config=Config(
                 read_timeout=max(self.timeout, 1.0), connect_timeout=min(self.timeout, 10.0),
-                retries={"max_attempts": 1, "mode": "standard"}))
+                retries={"total_max_attempts": 1, "mode": "standard"}))
         except Exception as e:  # missing profile, bad region, no credentials library
             raise LLMError(f"AWS Bedrock isn't configured: {e}") from e
 
@@ -674,7 +749,7 @@ class LLMClient:
         if not key:
             raise LLMError("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set.")
         from google.genai import types  # type: ignore
-        opts = {"timeout": int(self.timeout * 1000)}  # genai takes milliseconds
+        opts: dict = {"timeout": int(self.timeout * 1000), "retry_options": {"attempts": 1}}  # genai takes milliseconds
         if self._explicit_base_url:
             opts["base_url"] = self._explicit_base_url
         return genai.Client(api_key=key, http_options=types.HttpOptions(**opts))
@@ -875,7 +950,7 @@ class LLMClient:
             raise LLMError("Vertex AI needs GOOGLE_CLOUD_PROJECT (or VERTEX_PROJECT) set to your project id.")
         location = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("VERTEX_LOCATION") or "us-central1"
         return genai.Client(vertexai=True, project=project, location=location,
-                            http_options=types.HttpOptions(timeout=int(self.timeout * 1000)))
+                            http_options=types.HttpOptions(timeout=int(self.timeout * 1000), retry_options={"attempts": 1}))
 
     # ----- public API
 
@@ -1040,7 +1115,7 @@ class LLMClient:
                         "output": int(usage.get("output_tokens", 0)),
                     }
                     if evt.get("is_error"):
-                        raise LLMError(f"Claude Code CLI error: {evt.get('result') or 'unknown'}")
+                        raise _claude_failure(str(evt.get("result") or evt.get("subtype")))
                     if not streamed and evt.get("result"):  # older CLIs without partial messages
                         yield evt["result"]
             rc = proc.wait()
@@ -1055,8 +1130,8 @@ class LLMClient:
             err_file.close()
         if timed_out.is_set():
             raise TimeoutError(f"The {label} did not answer within {self.timeout:.0f}s")
-        if rc != 0 and not streamed:
-            raise LLMError(f"{label} failed (exit {rc}): {stderr}")
+        if rc != 0:
+            raise _claude_failure(stderr)
 
     def _complete_claude_cli(self, system: str, user: str) -> str:
         """Run the prompt through the Claude Code CLI in non-interactive print mode.
@@ -1079,23 +1154,18 @@ class LLMClient:
             raise TimeoutError(f"The Claude Code CLI did not answer within {self.timeout:.0f}s") from e
         except OSError as e:
             raise LLMError(f"Failed to invoke the Claude Code CLI: {e}") from e
-        if proc.returncode != 0:
-            stderr = (proc.stderr or "").strip()
-            hint = ""
-            if "login" in stderr.lower() or "auth" in stderr.lower() or not stderr:
-                hint = " you may need to run `claude login`."
-            raise LLMError(f"Claude Code CLI failed (exit {proc.returncode}): {stderr}{hint}")
-        out = (proc.stdout or "").strip()
-        if not out:
-            raise LLMError("Claude Code CLI returned no output.")
+        # Print mode can report errors in the JSON result even with empty stderr.
         try:
-            data = json.loads(out)
-        except json.JSONDecodeError as e:
-            raise LLMError(f"Could not parse Claude Code CLI output as JSON: {e}") from e
-        # The print-mode JSON envelope carries the assistant text in "result".
-        text = data.get("result") if isinstance(data, dict) else None
-        if not text:
-            raise LLMError(f"Claude Code CLI JSON had no 'result' text: {out[:200]}")
+            data = json.loads(proc.stdout or "")
+        except json.JSONDecodeError:
+            raise _claude_failure(proc.stderr or "") from None
+        if not isinstance(data, dict):
+            raise LLMError("Unexpected Claude Code CLI response.")
+        if proc.returncode or data.get("is_error"):
+            raise _claude_failure(f"{proc.stderr or ''} {data.get('result')} {data.get('subtype')}")
+        text = data.get("result")
+        if not isinstance(text, str) or not text:
+            raise LLMError("Claude Code CLI JSON had no result text.")
         usage = data.get("usage") or {}
         self.last_usage = {
             "input": int(usage.get("input_tokens", 0)) + int(usage.get("cache_read_input_tokens", 0))
@@ -1119,6 +1189,7 @@ class LLMClient:
     def _complete_openai_shape(self, system: str, user: str) -> str:
         resp = self._backend.chat.completions.create(
             model=self.model,
+            **({"response_format": self.response_format} if self.response_format else {}),
             max_tokens=self.max_tokens,
             messages=[
                 {"role": "system", "content": system},

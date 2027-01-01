@@ -27,6 +27,7 @@ const apiEnv = {
 
 export default defineConfig({
   testDir: E2E_DIR,
+  globalSetup: path.join(E2E_DIR, "warmup.ts"),
   testMatch: /.*\.spec\.ts$/,
   // One server and one database: the specs run in file-name order and build on each other.
   workers: 1,
@@ -55,9 +56,9 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
-      command: `npx next dev -p ${WEB_PORT}`,
+      command: `node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p ${WEB_PORT}`,
       cwd: WEB_DIR,
-      url: `http://127.0.0.1:${WEB_PORT}`,
+      url: `http://127.0.0.1:${WEB_PORT}/api/health`,
       env: { ...process.env, NOVEL_OS_API_URL: `http://127.0.0.1:${API_PORT}` } as Record<string, string>,
       reuseExistingServer: false,
       timeout: 180_000,

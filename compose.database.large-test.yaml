@@ -1,0 +1,5 @@
+# Optional override for the isolated synthetic retrieval benchmark.
+services:
+  test:
+    command: ["postgres", "-c", "shared_buffers=1GB"]
+    shm_size: "256mb"

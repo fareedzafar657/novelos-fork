@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,8 +12,9 @@ from sqlmodel import Session, col, func, select
 from .. import events
 from ..config import settings
 from ..db import get_session
-from ..models import Chapter, CoverDesign, Project
+from ..models import Chapter, CoverDesign, Project, UniverseMembership, UniverseRelease
 from ..models.base import now
+from ..services import retention
 
 router = APIRouter(tags=["projects"])
 
@@ -38,7 +38,25 @@ class ProjectPatch(BaseModel):
     quiet_mode: bool | None = None
 
 
+class UniversePin(BaseModel):
+    universe_id: str
+    release_id: str
+    name: str
+    number: int
+
+
+def _pins(session: Session, ids: list[str]) -> dict[str, UniversePin]:
+    if not ids:
+        return {}
+    rows = session.exec(select(UniverseMembership.project_id, UniverseRelease)
+                        .join(UniverseRelease, col(UniverseMembership.release_id) == UniverseRelease.id)
+                        .where(col(UniverseMembership.project_id).in_(ids)))
+    return {pid: UniversePin(universe_id=r.universe_id, release_id=r.id, name=r.config["name"], number=r.number)
+            for pid, r in rows}
+
+
 class ProjectOut(BaseModel):
+    universe: UniversePin | None = None
     id: str
     title: str
     author: str
@@ -90,7 +108,9 @@ def _totals(session: Session, ids: list[str]) -> dict[str, tuple[int, int]]:
 
 
 def _out(session: Session, p: Project, cover: dict | None = None,
-         totals: tuple[int, int] | None = None) -> ProjectOut:
+         totals: tuple[int, int] | None = None, pins: dict[str, UniversePin] | None = None) -> ProjectOut:
+    if pins is None:
+        pins = _pins(session, [p.id])
     if totals is None:
         words, count = session.exec(
             select(func.coalesce(func.sum(Chapter.word_count), 0), func.count(col(Chapter.id)))
@@ -99,7 +119,7 @@ def _out(session: Session, p: Project, cover: dict | None = None,
         totals = (int(words), int(count))
     words, count = totals
     return ProjectOut(**p.model_dump(exclude={"created_at", "updated_at"}),
-                      word_count=int(words), chapter_count=int(count), cover=cover,
+                      word_count=int(words), chapter_count=int(count), cover=cover, universe=pins.get(p.id),
                       updated_at=p.updated_at.isoformat())
 
 
@@ -108,7 +128,8 @@ def list_projects(session: Session = Depends(get_session)):
     rows = session.exec(select(Project).order_by(col(Project.updated_at).desc())).all()
     covers = _covers(session, [p.id for p in rows])
     totals = _totals(session, [p.id for p in rows])
-    return [_out(session, p, covers.get(p.id), totals.get(p.id, (0, 0))) for p in rows]
+    pins = _pins(session, [p.id for p in rows])
+    return [_out(session, p, covers.get(p.id), totals.get(p.id, (0, 0)), pins) for p in rows]
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
@@ -173,12 +194,7 @@ def project_files_dir(project_id: str) -> Path | None:
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: str, session: Session = Depends(get_session)):
     project = get_project(session, project_id)
-    session.delete(project)
-    session.commit()
-    # Rows are gone; now the files. A failure here leaves orphan files, never a broken book.
-    target = project_files_dir(project_id)
-    if target is not None and target.exists():
-        shutil.rmtree(target, ignore_errors=True)
+    retention.archive_project(session, project)
 
 
 @router.get("/projects/{project_id}/events")

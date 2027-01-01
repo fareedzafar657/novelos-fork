@@ -11,6 +11,7 @@ import { Select } from "@/components/ui/select";
 import { EmptyState, Page, PageHeader, Skeleton } from "@/components/ui/page";
 import { useToast } from "@/components/ui/toast";
 import { JudgeAgreement } from "@/components/voice/judge-agreement";
+import { ProfileCompare } from "@/components/voice/profile-compare";
 import { SamplesModal } from "@/components/voice/samples-modal";
 import { DeltaReadout, LiftControl, ScoreCard } from "@/components/voice/score-card";
 import { SignatureMoves } from "@/components/voice/signature-moves";
@@ -84,7 +85,7 @@ export default function VoiceLabPage({ params }: { params: Promise<{ id: string 
       <PageHeader
         eyebrow="Voice lab"
         title="Your Voice DNA"
-        description={hasSamples
+        description={p?.stale ? "Sample authorship changed. Re-learn your voice to refresh the guide before agents use it." : hasSamples
           ? `Learned from ${words} of your words across ${n} sample${n === 1 ? "" : "s"}. Every agent writes against it.`
           : "Give Novel OS some of your own writing. Every agent writes against what it learns."}
         actions={<>
@@ -98,6 +99,7 @@ export default function VoiceLabPage({ params }: { params: Promise<{ id: string 
         </>}
       />
 
+      <ProfileCompare id={id} key={id+":"+n} />
       <QueryState query={samples} errorTitle="Couldn't load your writing samples."
         skeleton={<div className="mt-10 grid gap-10 lg:grid-cols-3"><Skeleton className="h-80" /><Skeleton className="h-80" /><Skeleton className="h-80" /></div>}>
       {() => profile.isLoading ? (

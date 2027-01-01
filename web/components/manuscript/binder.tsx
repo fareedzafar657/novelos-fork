@@ -11,7 +11,7 @@ import { StatusDot } from "@/components/manuscript/bits";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
-import { actLabel, bk, bookApi, type ChapterRow } from "@/lib/api/book";
+import { actLabel, bk, bookApi, guardFor, type WriteGuard, type ChapterRow } from "@/lib/api/book";
 
 export function Binder({
   projectId, chapters, current, open, onToggle, beforeDelete,
@@ -22,7 +22,7 @@ export function Binder({
   open: boolean;
   onToggle: () => void;
   /** Called before a delete so the open chapter can flush unsaved edits first. */
-  beforeDelete?: () => Promise<void> | void;
+  beforeDelete?: () => Promise<WriteGuard | void> | void;
 }) {
   const router = useRouter();
   const qc = useQueryClient();
@@ -30,7 +30,7 @@ export function Binder({
   const acts = [...new Set(chapters.map((c) => c.act))].sort((a, b) => a - b);
 
   const rename = useMutation({
-    mutationFn: ({ n, title }: { n: number; title: string }) => bookApi.updateChapter(projectId, n, { title }),
+    mutationFn: ({ n, title }: { n: number; title: string }) => bookApi.updateChapter(projectId, n, { title, ...guardFor(chapters.find(c => c.number === n)) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: bk.chapters(projectId) });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "chapter"] });
@@ -40,15 +40,15 @@ export function Binder({
 
   const remove = useMutation({
     mutationFn: async (n: number) => {
-      await beforeDelete?.();
-      await bookApi.deleteChapter(projectId, n);
+      const saved = await beforeDelete?.();
+      await bookApi.deleteChapter(projectId, n, n === current && saved ? saved : guardFor(chapters.find(c => c.number === n)));
       return n;
     },
     onSuccess: (n) => {
       qc.removeQueries({ queryKey: bk.chapter(projectId, n) });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "chapter"] });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "codex", "continuity"] });
-      toast("Chapter deleted", "success");
+      toast("Chapter moved to the Library recycle bin", "success");
       // Chapters after the deleted one shift down a number, so the open URL may need to move.
       if (n < current) {
         router.replace(`/p/${projectId}/write/${current - 1}`);
@@ -158,7 +158,7 @@ function ChapterItem({
           <Button size="sm" variant="danger" className="h-7 px-2 text-[12px]" disabled={deleting}
             aria-label={`Confirm delete chapter ${c.number}`}
             onClick={() => { setConfirming(false); onDelete(); }}>
-            Click again to confirm
+            Move to recycle bin
           </Button>
         ) : (
           <>

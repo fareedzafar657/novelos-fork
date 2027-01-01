@@ -356,9 +356,9 @@ def _timeline(events: list[dict]) -> list[dict]:
 
 
 def entity_timelines(session: Session, project_id: str, entries: Sequence[CodexEntry],
-                     chapters: Sequence[Chapter]) -> dict[str, list[dict]]:
+                     chapters: Sequence[Chapter], *, persist: bool = True) -> dict[str, list[dict]]:
     """Inferred and author state events per entity id, in timeline order."""
-    timelines = infer_states(entries, chapters, store=(session, project_id))
+    timelines = infer_states(entries, chapters, store=(session, project_id) if persist else None)
     for row in session.exec(select(EntityState).where(EntityState.project_id == project_id)).all():
         timelines.setdefault(row.codex_entry_id, []).append({
             "state": row.state, "chapter": row.chapter, "source": "author", "quote": "", "id": row.id,
@@ -396,9 +396,12 @@ def state_report(session: Session, project_id: str) -> dict:
     return {"events": events, "current": current}
 
 
-def all_findings(session: Session, project_id: str, as_of: int | None = None) -> list[dict]:
-    chapters = session.exec(select(Chapter).where(Chapter.project_id == project_id)
-                            .order_by(col(Chapter.number))).all()
+def all_findings(session: Session, project_id: str, as_of: int | None = None, *, persist: bool = True,
+                 proposed: Sequence[Chapter] | None = None) -> list[dict]:
+    chapters = proposed if proposed is not None else session.exec(
+        select(Chapter).where(Chapter.project_id == project_id).order_by(col(Chapter.number))).all()
+    if proposed is not None:
+        persist = False
     entries = session.exec(select(CodexEntry).where(CodexEntry.project_id == project_id)).all()
     threads = session.exec(select(PlotThread).where(PlotThread.project_id == project_id)).all()
 
@@ -410,7 +413,7 @@ def all_findings(session: Session, project_id: str, as_of: int | None = None) ->
     # Which entries are named in which written chapters.
     appearances: dict[str, list[int]] = {e.id: [] for e in entries if _names(e)}
     in_scope_numbers = {c.number for c in in_scope}
-    for number, matched, _events in _scan_chapters(entries, chapters, store=(session, project_id)):
+    for number, matched, _events in _scan_chapters(entries, chapters, store=(session, project_id) if persist else None):
         if number in in_scope_numbers:
             for eid in matched:
                 appearances[eid].append(number)
@@ -481,7 +484,7 @@ def all_findings(session: Session, project_id: str, as_of: int | None = None) ->
                                 suggestion="Add a 'died_chapter' fact so later appearances can be checked."))
 
     # Entity state machine: a non-active entity used later with no return in between -------
-    timelines = entity_timelines(session, project_id, entries, chapters)
+    timelines = entity_timelines(session, project_id, entries, chapters, persist=persist)
     for e in entries:
         tl = [ev for ev in timelines.get(e.id, []) if ev["chapter"] <= cur]
         facts_status = str((e.facts or {}).get("status", "")).strip().lower()
@@ -520,10 +523,15 @@ def all_findings(session: Session, project_id: str, as_of: int | None = None) ->
         last = max(g.chapter_a, g.chapter_b)
         if last > cur:
             continue
+        # Evidence from an earlier run is historical once either quoted passage has changed.
+        if not g.spans or any(not any(c.number == span.get("chapter") and span.get("quote")
+                                      and span["quote"] in c.text for c in in_scope) for span in g.spans):
+            continue
         out.append(_finding(g.key, g.severity, g.kind, g.message, chapter=last, entity=None,
                             fix={"type": "chapter", "chapter": last},
                             suggestion="Check the quoted passages; fix one of them or mark the change intentional.",
                             spans=list(g.spans or [])))
+        out[-1]["origin"] = "stored_evidence"
 
     # Chapter status vs text --------------------------------------------------
     for c in chapters:
@@ -547,7 +555,7 @@ def exempt_keys(session: Session, project_id: str) -> set[str]:
                             .where(ContinuityExemption.project_id == project_id)).all())
 
 
-def continuity_findings(session: Session, project_id: str, chapter: int | None = None) -> list[dict]:
+def continuity_findings(session: Session, project_id: str, chapter: int | None = None, *, persist: bool = True) -> list[dict]:
     """Deterministic findings: [{"key", "severity": critical|warning|info, "kind", "message",
     "chapter", "entity", "spans"}], with author exemptions already removed. `spans` are
     verbatim quotes as [{"chapter": n, "quote": "..."}] (empty when a check has none).
@@ -555,7 +563,7 @@ def continuity_findings(session: Session, project_id: str, chapter: int | None =
     With `chapter`, checks run as of that chapter and only findings about it (or
     book-wide ones with no chapter) are returned.
     """
-    found = all_findings(session, project_id, as_of=chapter)
+    found = all_findings(session, project_id, as_of=chapter, persist=persist)
     skip = exempt_keys(session, project_id)
     found = [f for f in found if f["key"] not in skip]
     if chapter is not None:

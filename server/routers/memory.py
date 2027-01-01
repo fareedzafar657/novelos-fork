@@ -10,6 +10,7 @@ from .. import events
 from ..agents import memory as mem
 from ..db import get_session
 from ..models import Memory, Project
+from ..services import access, story_evidence
 
 router = APIRouter(tags=["memory"])
 
@@ -55,12 +56,12 @@ class MemoryOut(BaseModel):
     superseded_by: str | None = None
 
 
-def out(m: Memory) -> MemoryOut:
-    return MemoryOut(id=m.id, kind=m.kind, content=m.content, agent_id=m.agent_id, chapter=m.chapter, source=m.source,
-                     importance=m.importance, pinned=m.pinned, recall_count=m.recall_count,
-                     last_recalled_at=m.last_recalled_at.isoformat() if m.last_recalled_at else None,
+def out(m: Memory, *, scoped: bool = False) -> MemoryOut:
+    return MemoryOut(id=m.id, kind=m.kind, content=m.content, agent_id=m.agent_id, chapter=m.chapter, source="" if scoped else m.source,
+                     importance=m.importance, pinned=m.pinned, recall_count=0 if scoped else m.recall_count,
+                     last_recalled_at=m.last_recalled_at.isoformat() if m.last_recalled_at and not scoped else None,
                      created_at=m.created_at.isoformat(), valid_from_chapter=m.valid_from_chapter,
-                     valid_to_chapter=m.valid_to_chapter, superseded_by=m.superseded_by)
+                     valid_to_chapter=m.valid_to_chapter, superseded_by=None if scoped else m.superseded_by)
 
 
 def _get(s: Session, pid: str, mid: str) -> Memory:
@@ -79,14 +80,21 @@ def list_memory(pid: str, kind: str | None = None, agent_id: str | None = None, 
         raise HTTPException(404, "Project not found")
     if state not in ("current", "superseded", "all"):
         raise HTTPException(422, "state must be current, superseded or all")
+    p = access.policy(s, pid)
     stmt = select(Memory).where(Memory.project_id == pid)
     if state == "current":
+        stmt = stmt.where(col(Memory.id).not_in(story_evidence.unavailable(s, pid)))
         stmt = stmt.where(Memory.valid_to_chapter == None)  # noqa: E711
     elif state == "superseded":
         stmt = stmt.where(Memory.valid_to_chapter != None)  # noqa: E711
     if kind:
         stmt = stmt.where(Memory.kind == kind)
-    if agent_id == "shared":
+    if p and agent_id:
+        scope = access.scope_for(s, p, None if agent_id == "shared" else agent_id, chapter)
+        ids = [m.id for m in access.memories(s, scope)
+               if agent_id != "shared" or not any(a.startswith("agent:") for a in p.rules["memory:" + m.id]["audiences"])]
+        stmt = stmt.where(col(Memory.id).in_(ids))
+    elif agent_id == "shared":
         stmt = stmt.where(Memory.agent_id == None)  # noqa: E711
     elif agent_id:
         stmt = stmt.where(Memory.agent_id == agent_id)
@@ -98,7 +106,7 @@ def list_memory(pid: str, kind: str | None = None, agent_id: str | None = None, 
         low = q.lower().strip()
         rows = [m for _, m in mem.score_memories(rows, q, chapter)
                 if low in m.content.lower() or qt & set(mem.tokens(m.content))]
-    return [out(m) for m in rows[:min(limit, 500)]]
+    return [out(m, scoped=bool(p and agent_id)) for m in rows[:min(limit, 500)]]
 
 
 @router.post("/projects/{pid}/memory", response_model=MemoryOut, status_code=201)
@@ -128,7 +136,10 @@ def supersede_memory(pid: str, mid: str, body: SupersedeIn, s: Session = Depends
 def recall(pid: str, body: dict, s: Session = Depends(get_session)):
     """Preview what an agent would recall for a query (debug / 'in context' view).
     as_of: a chapter cut; omit for the present."""
-    return [out(m) for m in mem.recall(s, pid, str(body.get("query", "")), agent_id=body.get("agent_id"),
+    p = access.policy(s, pid)
+    if p:
+        access.lock(s, p, p.revision)
+    return [out(m, scoped=p is not None) for m in mem.recall(s, pid, str(body.get("query", "")), agent_id=body.get("agent_id"),
                                        chapter=body.get("chapter"), k=int(body.get("k", 12)), touch=False,
                                        as_of=body.get("as_of"))]
 
@@ -137,6 +148,10 @@ def recall(pid: str, body: dict, s: Session = Depends(get_session)):
 def update_memory(pid: str, mid: str, body: MemoryPatch, s: Session = Depends(get_session)):
     m = _get(s, pid, mid)
     data = body.model_dump(exclude_unset=True)
+    if set(data) - {"pinned", "importance"} and any(r.memory_id == mid for r in story_evidence.records(s, pid)):
+        raise HTTPException(409, "Revise this assertion in Story evidence to keep its provenance.")
+    if access.policy(s, pid) and data.get("agent_id"):
+        access.active_agent(s, pid, data["agent_id"])
     if "importance" in data and data["importance"] is not None:
         data["importance"] = max(0.0, min(1.0, data["importance"]))
     for k, v in data.items():

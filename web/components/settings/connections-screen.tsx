@@ -10,6 +10,9 @@ import { useToast } from "@/components/ui/toast";
 import { settingsApi, settingsKeys, type Connection, type ProviderInfo } from "@/lib/api/settings";
 import { AddConnectionSheet } from "./add-connection-sheet";
 import { CopyButton } from "./copy-button";
+import { ConnectionStatus, TaskRouting } from "./task-routing";
+import { IndexStatus } from "./index-status";
+import { UsagePanel } from "./usage-panel";
 import { OllamaCard } from "./ollama-card";
 import { BrandIcon } from "@/components/brand-icon";
 
@@ -38,8 +41,10 @@ export function ConnectionsScreen() {
             Choose where the words come from and who can reach your story. Keys stay on this machine.
           </p>
         </div>
-        <Badge tone={list.length ? "pass" : "neutral"} dot>{list.length} connected</Badge>
+        <Badge tone={list.length ? "pass" : "neutral"} dot>{list.length} saved</Badge>
       </header>
+      <UsagePanel providers={providers.data ?? []} />
+      <IndexStatus />
 
       <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <section>
@@ -83,6 +88,7 @@ export function ConnectionsScreen() {
         </section>
 
         <section>
+          <TaskRouting connections={list} providers={providers.data ?? []} />
           <h2 className="label mb-4">Agents · who can reach your story</h2>
           <div className="rounded-[16px] bg-inverse p-6 text-on-inverse">
             <div className="flex items-center justify-between">
@@ -164,8 +170,12 @@ function ProviderRow({ provider, conn, onAdd }: { provider: ProviderInfo; conn?:
   });
   const test = useMutation({
     mutationFn: () => settingsApi.test(conn!.id),
-    onSuccess: (r) => toast(r.ok ? `${provider.label} answered in ${r.latency_ms} ms` : r.error ?? "Failed",
-      r.ok ? "success" : "error"),
+    onSuccess: (r) => {
+      void refresh();
+      toast(r.simulated ? "Simulated test only" : r.ok ? `${provider.label} answered in ${r.latency_ms} ms` : r.error ?? "Failed",
+        r.ok ? "success" : "error");
+    },
+    onError: (e: Error) => toast(e.message, "error"),
   });
   return (
     <li className="flex items-center gap-4 py-3.5">
@@ -178,6 +188,7 @@ function ProviderRow({ provider, conn, onAdd }: { provider: ProviderInfo; conn?:
         <p className="truncate text-[13px] text-body">
           {conn ? `${conn.default_model || "No default model"}${conn.has_key ? ` · key ends ${conn.key_last4 || "····"}` : ""}` : provider.description}
         </p>
+        {conn && <ConnectionStatus key={conn.id + conn.diagnostics?.detection} conn={conn} provider={provider} />}
       </div>
       {conn ? (
         <div ref={wrap} className="relative flex items-center gap-1"
@@ -202,9 +213,9 @@ function ProviderRow({ provider, conn, onAdd }: { provider: ProviderInfo; conn?:
           {menu && (
             <div id={menuId} role="menu" aria-label={`${provider.label} actions`}
               className="absolute right-0 top-9 z-10 flex w-44 flex-col rounded-[10px] bg-paper p-1 shadow-[0_4px_12px_rgba(20,19,26,0.12)] ring-1 ring-rule">
-              <MenuItem onClick={() => { close(true); test.mutate(); }}>Test</MenuItem>
+              {provider.operations?.text !== false && <MenuItem onClick={() => { close(true); test.mutate(); }}>Test</MenuItem>}
               <MenuItem onClick={() => { close(); onAdd(); }}>Edit</MenuItem>
-              {!conn.is_default && (
+              {!conn.is_default && provider.operations?.text !== false && (
                 <MenuItem onClick={() => { close(true); makeDefault.mutate(); }}>
                   <Star size={14} strokeWidth={1.75} /> Make default
                 </MenuItem>

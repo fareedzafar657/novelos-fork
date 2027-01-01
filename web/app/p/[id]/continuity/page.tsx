@@ -1,5 +1,6 @@
 "use client";
 
+import { ReviewControls } from "@/components/settings/review-controls";
 import { useQuery } from "@tanstack/react-query";
 import { FindingRow, SEVERITY_LABEL } from "@/components/manuscript/findings";
 import { RulingsList } from "@/components/manuscript/rulings";
@@ -19,6 +20,7 @@ export default function ContinuityPage({ params }: { params: Promise<{ id: strin
       <PageHeader eyebrow="Guardian" title="Continuity"
         description="Deterministic checks of the manuscript against the Codex and plot threads. Mark a finding intentional and every agent learns the ruling." />
 
+      <ReviewControls id={id} key={id} />
       <QueryState query={q} errorTitle="Couldn't load the continuity report." skeleton={<Skeleton className="mt-8 h-40" />}>
         {(report) => {
           const findings = report.findings;

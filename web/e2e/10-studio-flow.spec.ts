@@ -18,6 +18,7 @@ test("write, plan, draft, check, accept a revision and export EPUB", async ({ pa
 
   // The writing screen. The agents panel beside the text runs each stage.
   await page.goto(`/p/${projectId}/write/1`);
+  await expect(page.locator(".ProseMirror")).toBeVisible();
   // On a laptop-width screen the agents panel opens as a drawer from the chapter bar.
   await page.getByRole("button", { name: "Chapter agents" }).click();
   const agents = page.getByRole("dialog", { name: "Chapter agents" });

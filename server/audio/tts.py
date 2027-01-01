@@ -138,7 +138,7 @@ def synthesize(provider: str, text: str, *, voice: str, api_key: str, style: str
 def _openai(text: str, voice: str, style: str, model: str, key: str) -> bytes:
     from openai import OpenAI  # type: ignore
 
-    client = OpenAI(api_key=key)
+    client = OpenAI(api_key=key, max_retries=0)
     model = model or "gpt-4o-mini-tts"
     kwargs: dict = {"model": model, "voice": voice, "input": text, "response_format": "mp3"}
     if style and model == "gpt-4o-mini-tts":

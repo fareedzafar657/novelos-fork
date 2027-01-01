@@ -17,7 +17,19 @@ export interface BeatReport {
   mean_abs_error: number;
 }
 
+export function operationId() {
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+}
+
+export function guardFor(row?: { id?: string; revision?: number }) {
+  if (!row?.id || row.revision == null) throw new Error("Reload after upgrading the chapter server.");
+  return { chapter_id: row.id, expected_revision: row.revision, operation_id: operationId() };
+}
+
+export type WriteGuard = ReturnType<typeof guardFor>;
+
 export interface ChapterRow {
+  revision?: number;
   id: string;
   number: number;
   title: string;
@@ -38,7 +50,7 @@ export interface Chapter extends ChapterRow {
   doc: Record<string, unknown>;
 }
 
-export type ChapterPatch = Partial<Pick<Chapter,
+export type ChapterPatch = { edits?: import("../span-origins").OriginEdit[] } & Partial<Pick<Chapter,
   "title" | "act" | "pov" | "status" | "synopsis" | "beats" | "target_words" | "text" | "doc">>;
 
 export interface Version {
@@ -95,6 +107,8 @@ export interface PlotThread {
 export type Severity = "critical" | "warning" | "info";
 
 export interface Finding {
+  review_token?: string;
+  as_of?: number | null;
   key: string;
   severity: Severity;
   kind: string;
@@ -128,15 +142,15 @@ export const bookApi = {
   chapters: (id: string) => api.get<ChapterRow[]>(`${P(id)}/chapters`),
   chapter: (id: string, n: number) => api.get<Chapter>(`${P(id)}/chapters/${n}`),
   createChapter: (id: string, body: Partial<Chapter>) => api.post<Chapter>(`${P(id)}/chapters`, body),
-  updateChapter: (id: string, n: number, body: ChapterPatch) => api.patch<Chapter>(`${P(id)}/chapters/${n}`, body),
-  deleteChapter: (id: string, n: number) => api.del(`${P(id)}/chapters/${n}`),
+  updateChapter: (id: string, n: number, body: ChapterPatch & WriteGuard & { preserve_previous?: boolean }) => api.patch<Chapter>(`${P(id)}/chapters/${n}`, body),
+  deleteChapter: (id: string, n: number, guard: WriteGuard) => api.del(`${P(id)}/chapters/${n}`, guard),
   reorder: (id: string, order: string[]) => api.post<ChapterRow[]>(`${P(id)}/chapters/reorder`, { order }),
 
   versions: (id: string, n: number) => api.get<Version[]>(`${P(id)}/chapters/${n}/versions`),
-  snapshot: (id: string, n: number, note = "") => api.post<Version>(`${P(id)}/chapters/${n}/versions`, { note }),
-  restore: (id: string, versionId: string) => api.post<Chapter>(`${P(id)}/versions/${versionId}/restore`),
+  snapshot: (id: string, n: number, note: string, guard: WriteGuard) => api.post<Version>(`${P(id)}/chapters/${n}/versions`, { note, ...guard }),
+  restore: (id: string, versionId: string, guard: WriteGuard) => api.post<Chapter>(`${P(id)}/versions/${versionId}/restore`, guard),
   /** Make a best-of-N alternate the current text (recorded as a new draft version). */
-  useAlternate: (id: string, versionId: string) => api.post<Chapter>(`${P(id)}/versions/${versionId}/use`),
+  useAlternate: (id: string, versionId: string, guard: WriteGuard) => api.post<Chapter>(`${P(id)}/versions/${versionId}/use`, guard),
 
   codex: (id: string, params: { kind?: string; q?: string } = {}) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]).toString();
@@ -160,7 +174,7 @@ export const bookApi = {
   continuity: (id: string, chapter?: number) =>
     api.get<ContinuityReport>(`${P(id)}/continuity${chapter ? `?chapter=${chapter}` : ""}`),
   exempt: (id: string, f: Finding, reason = "") =>
-    api.post(`${P(id)}/continuity/exemptions`, { key: f.key, message: f.message, reason }),
+    api.post(`${P(id)}/continuity/exemptions`, { key: f.key, message: f.message, reason, review_token: f.review_token, as_of: f.as_of }),
   unexempt: (id: string, key: string) => api.del(`${P(id)}/continuity/exemptions/${encodeURIComponent(key)}`),
   exemptions: (id: string) => api.get<Exemption[]>(`${P(id)}/continuity/exemptions`),
 };

@@ -11,6 +11,7 @@ from .. import events
 from ..db import get_session
 from ..models import Media
 from ..publish import media as store
+from ..services import dispatch_policy as dispatch
 from .projects import get_project
 
 router = APIRouter(tags=["media"])
@@ -76,7 +77,8 @@ async def upload_media(project_id: str, files: list[UploadFile] = File(...), kin
 def import_media(project_id: str, body: ImportIn, session: Session = Depends(get_session)):
     get_project(session, project_id)
     try:
-        data, ctype, name = store.fetch_url(body.url)
+        with dispatch.attempt("browser", "web", project=project_id, manuscript=False, source=True):
+            data, ctype, name = store.fetch_url(body.url)
         m, created = store.store(session, project_id, data, filename=name, declared=ctype,
                                  source="research" if body.kind == "reference" else "upload", kind=body.kind)
     except store.MediaError as e:

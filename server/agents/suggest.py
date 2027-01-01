@@ -18,6 +18,8 @@ from .. import events, jobs, llm
 from ..db import engine, session_scope
 from ..models import Agent, Chapter, Run
 from ..models.suggest_extra import Suggestion
+from ..services import review_policy
+from ..services.revisions import claim
 from . import context
 
 SYNC = False  # tests flip this to run jobs inline
@@ -73,7 +75,7 @@ def validate(items: list[dict], text: str) -> list[dict]:
         if not 3 <= len(quote.split()) <= 60:
             continue
         start = text.find(quote)
-        if start < 0:
+        if start < 0 or start != text.rfind(quote):
             continue
         end = start + len(quote)
         if any(start < e and s < end for s, e in spans):
@@ -96,6 +98,7 @@ def _work(project_id: str, chapter: int, agent_id: str, focus: str) -> Callable[
             ch = s.exec(select(Chapter).where(Chapter.project_id == project_id, Chapter.number == chapter)).first()
             if not ch or not ch.text.strip():
                 return {"suggestions": 0}
+            revision, original = ch.revision, ch.text
             pack = context.build(s, project_id, agent, "edit", chapter, instruction=focus, task_spec=TASK_SPEC)
             raw, route, model = llm.complete(s, pack.system, pack.user, agent=agent)
             run = s.get(Run, run_id)
@@ -106,7 +109,14 @@ def _work(project_id: str, chapter: int, agent_id: str, focus: str) -> Callable[
                 run.tokens_in = usage.get("input") or context.est_tokens(pack.system + pack.user)
                 run.tokens_out = usage.get("output") or context.est_tokens(raw)
                 s.add(run)
-            items = validate(parse(raw), ch.text)
+            jobs.check(run_id)
+            if review_policy.current(s, agent, "edit") == "feedback":
+                return {"suggestions": 0, "feedback": [d.get("reason") for d in validate(parse(raw), original)]}
+            if (run and (run.input or {}).get("chapter_id", ch.id) != ch.id) or not claim(
+                s, ch, revision=revision, number=chapter, expected_text=original, snapshot=True
+            ):
+                raise ValueError("Chapter changed while preparing suggestions. Request a new pass.")
+            items = validate(parse(raw), original)
             # A fresh pass replaces the previous open set for this chapter.
             for old in s.exec(select(Suggestion).where(Suggestion.project_id == project_id,
                                                        Suggestion.chapter == chapter,
@@ -126,8 +136,9 @@ def suggest(project_id: str, chapter: int, focus: str = "", trigger: str = "manu
         if agent is None:
             raise ValueError("No Editor agent on this project")
         agent_id = agent.id
+        chapter_id = s.exec(select(Chapter.id).where(Chapter.project_id == project_id, Chapter.number == chapter)).first()
     fn = _work(project_id, chapter, agent_id, focus)
-    inp = {"focus": focus, "trigger": trigger}
+    inp = {"focus": focus, "trigger": trigger, "chapter_id": chapter_id}
     if not SYNC:
         return jobs.submit(project_id, "suggest", fn, agent_id=agent_id, chapter=chapter, input=inp)
     with Session(engine()) as s:

@@ -1,5 +1,6 @@
 "use client";
 
+import { EvidenceDrawer } from "@/components/research/evidence-drawer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import { Globe, Pencil, Play, Plus, Square, Users } from "lucide-react";
@@ -129,9 +130,13 @@ export default function Room() {
     void qc.invalidateQueries({ queryKey: ["p", id, "agent"] });
     void qc.invalidateQueries({ queryKey: ["p", id, "run"] });
   };
+  const [review, setReview] = useState<{ thread: string; key: string; query: string }>();
   const send = useMutation({
     mutationFn: (body: string) => agentsApi.send(id, tid!, body),
-    onSuccess: invalidate,
+    onSuccess: ({ message, evidence_query }) => {
+      invalidate();
+      if (evidence_query) setReview({ thread: message.thread_id, key: message.id, query: evidence_query });
+    },
     onError: (e: Error) => toast(e.message, "error"),
   });
   const act = useMutation({
@@ -294,6 +299,11 @@ export default function Room() {
         </div>
         <div className="border-t border-rule px-8 py-4">
           <div className="mx-auto max-w-3xl">
+            {review && review.thread === tid && <div className="max-h-[50vh] overflow-auto">
+              <p className="text-sm">Review the question and chapter, then check evidence. For open chat, start with @Researcher general:</p>
+              <EvidenceDrawer key={review.key} id={id} initialQuestion={review.query} initialChapter={chapter}
+                close={() => setReview(undefined)} />
+            </div>}
             <Composer agents={cast} disabled={!tid || send.isPending} onSend={(b) => send.mutate(b)} />
           </div>
         </div>

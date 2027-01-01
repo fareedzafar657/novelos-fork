@@ -96,7 +96,7 @@ function OllamaForm({ mode, conn }: { mode: Mode; conn?: Connection }) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule pt-4">
         <p className={clsx("text-[13px]", result ? (result.ok ? "text-pass" : "text-fail") : "text-body")}>
           {result
-            ? result.ok
+            ? result.simulated ? "Simulated test only" : result.ok
               ? `Connected · ${Math.round(result.tokens_per_s ?? 0)} tokens/s on the test prompt`
               : result.error
             : conn ? `Saved · ${conn.default_model || "no default model"}` : "Not connected yet"}

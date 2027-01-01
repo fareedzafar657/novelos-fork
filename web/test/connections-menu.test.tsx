@@ -6,8 +6,9 @@ import { ConnectionsScreen } from "@/components/settings/connections-screen";
 vi.mock("@/components/settings/ollama-card", () => ({ OllamaCard: () => null }));
 vi.mock("@/components/settings/add-connection-sheet", () => ({ AddConnectionSheet: () => null }));
 vi.mock("@/lib/api/settings", () => ({
-  settingsKeys: { providers: ["settings", "providers"], connections: ["settings", "connections"] },
+  settingsKeys: { tasks: ["settings", "tasks"], providers: ["settings", "providers"], connections: ["settings", "connections"] },
   settingsApi: {
+    tasks: async () => [],
     providers: async () => [{
       id: "openai", label: "OpenAI", description: "", fields: [], needs_key: true,
       default_base_url: "", default_model: "", help_url: "",

@@ -28,13 +28,13 @@ export function AgentsScreen() {
   const roles = useQuery({ queryKey: settingsKeys.roles, queryFn: settingsApi.roles });
   const conns = useQuery({ queryKey: settingsKeys.connections, queryFn: settingsApi.connections });
   const [trying, setTrying] = useState<RoleDefault | null>(null);
-  const list = conns.data?.connections ?? [];
+  const list = (conns.data?.connections ?? []).filter(c => c.operations?.text !== false);
   const fallback = list.find((c) => c.is_default);
 
   return (
     <Page wide>
       <PageHeader eyebrow="Settings" title="Agents and models"
-        description="Pick the model each role writes with. Leave a role on the studio default to follow your default connection." />
+        description="Pick the model each role writes with. Leave a role unset to follow task and studio defaults." />
       <p className="mt-6 inline-flex items-center gap-2 text-[13px] text-body">
         <Info size={14} strokeWidth={1.75} />
         Per-book overrides live in each book&apos;s Agent room. Manage providers in{" "}
@@ -83,7 +83,7 @@ function RoleRow({ meta, row, connections, fallback, onTry }: {
   const models = useQuery({
     queryKey: settingsKeys.models(conn?.id ?? "none"),
     queryFn: () => settingsApi.models(conn!.id),
-    enabled: !!conn,
+    enabled: !!conn && conn.operations?.models !== "unsupported",
     staleTime: 60_000,
   });
   const save = useMutation({
@@ -119,7 +119,7 @@ function RoleRow({ meta, row, connections, fallback, onTry }: {
       <td className="block py-1.5 md:table-cell md:py-4 md:pr-4">
         <span className="label mb-1 block md:hidden">Model</span>
         <Select aria-label={`${meta.label} model`} className="w-full" value={row.model}
-          disabled={!conn} onChange={(v) => save.mutate({ ...row, model: v })}
+          disabled={!conn || conn.operations?.model_override === false} onChange={(v) => save.mutate({ ...row, model: v })}
           options={[
             { value: "", label: effectiveModel ? `Connection default (${conn?.default_model || "auto"})` : "Connection default" },
             ...modelIds.map((m) => ({ value: m, label: m })),
@@ -128,12 +128,12 @@ function RoleRow({ meta, row, connections, fallback, onTry }: {
       </td>
       <td className="block py-1.5 md:table-cell md:py-4 md:pr-4">
         <span className="label mb-1 block md:hidden">Temperature</span>
-        <div className="flex items-center gap-3">
+        {conn?.operations?.temperature === false ? <span className="text-xs text-muted">Unsupported</span> : <div className="flex items-center gap-3">
           <Slider className="w-32" min={0} max={1.5} step={0.05} value={temp} label={`${meta.label} temperature`}
             valueText={temp.toFixed(2)} onChange={setTemp}
             onCommit={(v) => save.mutate({ ...row, temperature: v })} />
           <span className="w-9 text-[13px] tabular-nums text-body">{temp.toFixed(2)}</span>
-        </div>
+        </div>}
       </td>
       <td className="block py-1.5 md:table-cell md:py-4 md:text-right">
         <Button size="sm" variant="ai" onClick={() => onTry(row)}>

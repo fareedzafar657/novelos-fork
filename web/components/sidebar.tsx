@@ -2,8 +2,8 @@
 
 import { clsx } from "clsx";
 import {
-  Bot, BookOpen, Brain, Download, Fingerprint, GitBranch, Globe, Headphones, Image as ImageIcon,
-  Library, LibraryBig, Plug, Search, Shield, SlidersHorizontal, Users, Users2,
+  Bot, BookOpen, Brain, Network, CalendarRange, Download, Fingerprint, GitBranch, Globe, Headphones, Image as ImageIcon,
+  Inbox, Languages, Library, LibraryBig, Orbit, Plug, Search, Shield, SlidersHorizontal, Users, Users2,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -28,12 +28,15 @@ function projectNav(id: string): NavGroup[] {
         { href: p, label: "Manuscript", icon: BookOpen, exact: true, also: `${p}/write` },
         { href: `${p}/find`, label: "Find and replace", icon: ArrowSwap },
         { href: `${p}/versions`, label: "Drafts and versions", icon: GitBranch },
+        { href: `${p}/branches`, label: "Branches", icon: GitBranch },
       ],
     },
     {
       title: "Story",
       items: [
         { href: `${p}/codex`, label: "Codex", icon: Users },
+        { href: `${p}/timeline`, label: "Timeline", icon: CalendarRange },
+        { href: `${p}/characters`, label: "Perspectives", icon: Network },
         { href: `${p}/continuity`, label: "Continuity", icon: Shield },
         { href: `${p}/memory`, label: "Memory", icon: Brain },
       ],
@@ -59,7 +62,12 @@ function projectNav(id: string): NavGroup[] {
   ];
 }
 
-const LIBRARY: Item[] = [{ href: "/", label: "Library", icon: Library, exact: true }];
+const LIBRARY: Item[] = [
+  { href: "/", label: "Library", icon: Library, exact: true },
+  { href: "/sources", label: "Source inbox", icon: Inbox },
+  { href: "/languages", label: "Languages", icon: Languages },
+  { href: "/universes", label: "Universes", icon: Orbit },
+];
 const SETTINGS: Item[] = [
   { href: "/settings/connections", label: "Connections", icon: Plug },
   { href: "/settings/agents", label: "Agents and models", icon: SlidersHorizontal },
@@ -75,7 +83,7 @@ export function useNav() {
     enabled: !!projectId,
   });
   return {
-    pathname, projectId,
+    pathname, projectId, pin: project?.universe,
     projectTitle: projectId ? project?.title ?? "…" : undefined,
     groups: projectId ? projectNav(projectId) : [],
   };
@@ -107,14 +115,18 @@ type NavProps = { rail?: boolean; onNavigate?: () => void };
 
 /** The library and the open book. This is the part of the sidebar that scrolls. */
 export function NavList({ rail = false, onNavigate }: NavProps) {
-  const { pathname, projectId, projectTitle, groups } = useNav();
+  const { pathname, projectId, projectTitle, groups, pin } = useNav();
   return (
     <nav className="flex flex-col gap-2" aria-label="Main">
       <div>
         <Group items={LIBRARY} pathname={pathname} rail={rail} onNavigate={onNavigate} />
         {projectId && !rail && (
-          <div className="flex h-8 items-center px-2.5">
+          <div className="flex flex-col px-2.5 py-1">
             <span className="truncate text-[14px] font-semibold text-ink" title={projectTitle}>{projectTitle}</span>
+            <Link href={"/universes?book=" + projectId} onClick={onNavigate}
+              className="truncate text-xs text-muted hover:text-ink">
+              {pin ? pin.name + " / v" + pin.number : "Link a universe"}
+            </Link>
           </div>
         )}
       </div>

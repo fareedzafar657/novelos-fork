@@ -116,7 +116,8 @@ def test_replacing_session_keys_drops_removed_providers(client, desktop):
     assert r.json() == {"providers": []}
 
 
-def test_reachability_reports_unreachable_only_after_failed_tests(client, monkeypatch):
+def test_reachability_reports_unreachable_only_after_failed_tests(client, monkeypatch, permit_stub):
+    permit_stub('studio', ('openai', 'test', False))
     from server.routers import settings as st
     assert client.get("/api/settings/reachability").json() == {"state": "unknown", "failing": []}
     c = client.post("/api/settings/connections", json={"provider": "openai", "api_key": "sk-test-1234567"}).json()

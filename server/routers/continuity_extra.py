@@ -9,12 +9,24 @@ from sqlmodel import Session, select
 from .. import events, jobs
 from ..db import get_session, session_scope
 from ..models import Agent, CodexEntry, EntityState
-from ..services import guardian_evidence
+from ..services import access, guardian_evidence
 from ..services.continuity import STATES, state_report
+from . import universe_rules
 from .projects import get_project
+from .universes import _membership, private
 
 router = APIRouter(tags=["continuity"])
 P = "/projects/{project_id}"
+
+
+@router.post(P + "/continuity/rules", dependencies=[Depends(private)])
+def review_rules(project_id: str, body: universe_rules.Scenario, session: Session = Depends(get_session)):
+    """Evaluate structured records only, using the book's pin rather than a caller-supplied release."""
+    get_project(session, project_id)
+    link = _membership(session, project_id)
+    if not link:
+        raise HTTPException(404, "Standalone book.")
+    return universe_rules.review(session, link.release_id, body.scenario)
 
 
 class EntityStateIn(BaseModel):
@@ -73,6 +85,7 @@ def delete_state(project_id: str, state_id: str, session: Session = Depends(get_
 def start_evidence_check(project_id: str, session: Session = Depends(get_session)):
     """Run the three-stage evidence pass as a job. Findings appear in GET /continuity when it ends."""
     get_project(session, project_id)
+    access.legacy_only(session, project_id)
     agent = guardian_evidence.guardian_agent(session, project_id)
     agent_id = agent.id if agent else None
 

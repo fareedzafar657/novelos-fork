@@ -15,7 +15,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import {
-  ALL_ROLES, CORE_ROLES, agentKeys, agentsApi, type Agent, type Autonomy, type RoomChapter, type Run,
+  ALL_ROLES, CORE_ROLES, agentKeys, agentsApi, type Agent, type Autonomy, type ReviewMode, type RoomChapter, type Run,
 } from "@/lib/api/agents";
 import { settingsApi, settingsKeys } from "@/lib/api/settings";
 import { roleIcon } from "./agent-icon";
@@ -93,7 +93,7 @@ function ChapterChips({ chosen, chapters, onAdd, onRemove, busy }: {
   );
 }
 
-type Draft = Pick<Agent, "name" | "brief" | "provider" | "model" | "temperature" | "use_voice_dna" | "autonomy" | "enabled">;
+type Draft = Pick<Agent, "name" | "brief" | "provider" | "model" | "temperature" | "use_voice_dna" | "autonomy" | "enabled" | "grants">;
 const STUDIO = "__studio";
 const ROLE = "__role";
 
@@ -101,7 +101,7 @@ const ROLE = "__role";
 function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: (d: Partial<Draft>) => void }) {
   const conns = useQuery({ queryKey: settingsKeys.connections, queryFn: settingsApi.connections });
   const roles = useQuery({ queryKey: settingsKeys.roles, queryFn: settingsApi.roles });
-  const list = conns.data?.connections ?? [];
+  const list = (conns.data?.connections ?? []).filter(c => c.operations?.text !== false);
   const studio = list.find((c) => c.is_default);
   const roleDefault = roles.data?.find((r) => r.role === agent?.role && r.provider);
   const conn = draft.provider ? list.find((c) => c.provider === draft.provider) : undefined;
@@ -110,7 +110,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
   const models = useQuery({
     queryKey: settingsKeys.models(conn?.id ?? "none"),
     queryFn: () => settingsApi.models(conn!.id),
-    enabled: !!conn && source !== STUDIO,
+    enabled: !!conn && source !== STUDIO && conn.operations?.models !== "unsupported",
     staleTime: 5 * 60_000,
   });
   const modelIds = models.data?.models.map((m) => m.id) ?? [];
@@ -135,7 +135,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
             ...(draft.provider && !conn ? [{ value: draft.provider, label: `${draft.provider} (not connected)`, icon: <BrandIcon id={draft.provider} size="xs" /> }] : []),
           ]} />
       {source !== ROLE && source !== STUDIO && (
-        <Select aria-label="Model" value={draft.model} onChange={(v) => set({ model: v })} className="w-full" disabled={models.isLoading}
+        <Select aria-label="Model" value={draft.model} onChange={(v) => set({ model: v })} className="w-full" disabled={models.isLoading || conn?.operations?.model_override === false}
           options={[
             { value: "", label: models.isLoading ? "Loading models…" : `Connection default${conn?.default_model ? ` (${conn.default_model})` : ""}` },
             ...modelIds.map((m) => ({ value: m, label: m })),
@@ -145,7 +145,7 @@ function ModelPicker({ agent, draft, set }: { agent?: Agent; draft: Draft; set: 
       {agent && (
         <p className="text-[12px] text-muted">
           {dirty ? "Save to apply. " : ""}Effective now: <span className="font-semibold text-body">{agent.model_line}</span>
-          {source === ROLE && !roleDefault && " (no role default set, so the studio default is used)"}
+          {source === ROLE && !roleDefault && " (follows task and studio defaults)"}
         </p>
       )}
     </div>
@@ -221,8 +221,8 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
   const creating = !agent;
   const [draft, setDraft] = useState<Draft>(() => {
     if (!agent) return { name: "", brief: "", provider: "", model: "", temperature: 0.8, use_voice_dna: true, autonomy: "ask", enabled: true };
-    const { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled } = agent;
-    return { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled };
+    const { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled, grants } = agent;
+    return { name, brief, provider, model, temperature, use_voice_dna, autonomy, enabled, grants };
   });
   const [role, setRole] = useState<string>("scribe");
   const [newChapters, setNewChapters] = useState<number[]>([]);
@@ -238,14 +238,14 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
     mutationFn: async () => {
       if (agent) return agentsApi.update(projectId, agent.id, draft);
       const a = await agentsApi.create(projectId, { ...draft, role });
-      for (const n of newChapters) await agentsApi.assign(projectId, n, a.id);
+      for (const n of newChapters) await agentsApi.assign(projectId, n, a.id, chapters.find(c => c.number === n));
       return a;
     },
     onSuccess: (a) => { refresh(); toast(creating ? `${a.name} joined the cast` : "Saved", "success"); if (creating) onClose(); },
     onError: (e: Error) => toast(e.message, "error"),
   });
   const assign = useMutation({
-    mutationFn: ({ n, on }: { n: number; on: boolean }) => agentsApi.assign(projectId, n, on ? agent!.id : null),
+    mutationFn: ({ n, on }: { n: number; on: boolean }) => agentsApi.assign(projectId, n, on ? agent!.id : null, chapters.find(c => c.number === n)),
     onSuccess: refresh,
     onError: (e: Error) => toast(e.message, "error"),
   });
@@ -354,6 +354,25 @@ function AgentSheetBody({ projectId, agent, cast, chapters, open, onClose }: She
               ))}
             </div>
           </div>
+        </div>
+
+        <div>
+          <Label>Task permissions</Label>
+          {([["handoff", "Incoming handoffs"], ["draft", "Draft prose"], ["edit", "Edit prose"],
+            ["revise", "Revise prose"], ["draft_facts", "Save inferred draft facts"]] as const).map(([key, label]) => (
+            <label key={key} className="flex items-center justify-between gap-2 py-1 text-[13px] text-body">
+              {label}
+              <select className="rounded-md border border-rule bg-paper p-1 text-ink"
+                value={draft.grants?.[key] ?? (key === "draft" ? "auto" : key === "draft_facts" ? "propose" : "")}
+                onChange={e => set({ grants: { ...draft.grants, [key]: (e.target.value || null) as ReviewMode | null } })}>
+                {key !== "draft" && key !== "draft_facts" && <option value="">Use autonomy</option>}
+                <option value="feedback">{key === "draft_facts" ? "Do not save" : "Feedback only"}</option>
+                <option value="propose">Require approval</option>
+                <option value="auto">Automatic</option>
+              </select>
+            </label>
+          ))}
+          <p className="mt-2 text-xs text-muted">Only you can make story rulings or publish. Reviews never save facts.</p>
         </div>
 
         <div>

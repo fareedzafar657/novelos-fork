@@ -25,6 +25,7 @@ dynamic = ["dependencies"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "httpx>=0.27"]
 postgres = ["psycopg[binary]>=3.1"]
 browser = ["playwright>=1.48"]
+ocr = ["rapidocr-onnxruntime>=1.4,<2"]
 # Cloud providers, imported lazily by core/llm_client.py. Install only what you use.
 aws = ["boto3>=1.34"]                 # bedrock
 gcp = ["google-genai>=0.3.0"]         # gemini, vertex

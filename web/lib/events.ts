@@ -8,7 +8,7 @@ export type ServerEvent = { type: string; data: Record<string, unknown> };
 
 /** Every event name the server publishes (server/events.py callers). */
 const EVENT_TYPES = [
-  "run.updated", "run.progress", "agent.updated",
+  "access.updated", "run.updated", "run.progress", "agent.updated",
   "chapter.updated", "message.created", "message.delta", "message.updated",
   "memory.created", "memory.updated",
   "codex.updated", "research.updated", "voice.updated", "publish.updated",
@@ -51,6 +51,13 @@ export function useProjectEvents(projectId: string | undefined, onEvent?: (e: Se
       const domain = type.split(".")[0];
       void qc.invalidateQueries({ queryKey: ["p", projectId, domain] });
       // Agent cards show live status (writing/idle) derived from runs.
+      if (["access", "agent", "memory", "chapter", "message", "codex"].includes(domain)) {
+        window.dispatchEvent(new CustomEvent("novelos:scope-changed", { detail: projectId }));
+      }
+      if (["agent", "memory", "chapter", "message", "codex"].includes(domain)) {
+        void qc.invalidateQueries({ queryKey: ["p", projectId, "access"] });
+      }
+      if (domain === "access") void qc.invalidateQueries({ queryKey: ["p", projectId] });
       if (domain === "run") void qc.invalidateQueries({ queryKey: ["p", projectId, "agent"] });
       if (domain === "project" || domain === "chapter") {
         void qc.invalidateQueries({ queryKey: ["p", projectId], exact: true });
@@ -70,6 +77,7 @@ export function useProjectEvents(projectId: string | undefined, onEvent?: (e: Se
         attempt = 0;
         if (interrupted) {
           interrupted = false;
+          window.dispatchEvent(new CustomEvent("novelos:scope-changed", { detail: projectId }));
           void qc.invalidateQueries({ queryKey: ["p", projectId] });
         }
       };

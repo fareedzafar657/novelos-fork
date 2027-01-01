@@ -10,6 +10,9 @@ from .. import events, imagegen, jobs
 from ..db import get_session, session_scope
 from ..models import CodexEntry, Connection, Project
 from ..publish import media as media_lib
+from ..services import access
+from ..services import dispatch_policy as dispatch
+from .universes import private
 
 router = APIRouter(tags=["images"])
 
@@ -44,9 +47,10 @@ def image_providers(session: Session = Depends(get_session)) -> list[dict]:
     } for p in imagegen.PROVIDERS.values()]
 
 
-@router.post("/projects/{project_id}/images/prompt")
+@router.post("/projects/{project_id}/images/prompt", dependencies=[Depends(private)])
 def draft_prompt(project_id: str, body: PromptIn, session: Session = Depends(get_session)) -> dict:
     """A strong starting prompt from the book itself. Deterministic and instant; the author edits it."""
+    access.legacy_only(session, project_id)
     p = session.get(Project, project_id)
     if not p:
         raise HTTPException(404, "Project not found")
@@ -77,6 +81,7 @@ def draft_prompt(project_id: str, body: PromptIn, session: Session = Depends(get
 
 @router.post("/projects/{project_id}/images", status_code=202)
 def generate_image(project_id: str, body: GenerateIn, session: Session = Depends(get_session)) -> dict:
+    access.legacy_only(session, project_id)
     if not session.get(Project, project_id):
         raise HTTPException(404, "Project not found")
     conns = _connections(session)
@@ -95,8 +100,11 @@ def generate_image(project_id: str, body: GenerateIn, session: Session = Depends
     model = body.model or (conn.default_model if conn.default_model in imagegen.PROVIDERS[provider].models else "")
 
     def work(run_id: str) -> dict:
-        data = imagegen.generate(provider, body.prompt, aspect=body.aspect, model=model,
-                                 api_key=creds["api_key"], base_url=creds["base_url"])
+        with dispatch.attempt(provider, "image", project=project_id, background=True,
+                              model=model or imagegen.PROVIDERS[provider].default_model,
+                              input_bytes=len(body.prompt.encode())):
+            data = imagegen.generate(provider, body.prompt, aspect=body.aspect, model=model,
+                                     api_key=creds["api_key"], base_url=creds["base_url"])
         with session_scope() as s:
             m, _ = media_lib.store(s, project_id, data, filename=f"{kind}-{run_id[:6]}.png",
                                    source="generated", kind=kind)

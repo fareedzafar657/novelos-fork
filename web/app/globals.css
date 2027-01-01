@@ -1,4 +1,7 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source "./";
+@source "../components";
+@source "../lib";
 
 /* `dark:` follows the resolved theme: an explicit choice wins, otherwise the OS. */
 @custom-variant dark {

@@ -4,7 +4,7 @@ from alembic import context
 from sqlmodel import SQLModel
 
 from server import models  # noqa: F401  (registers every table)
-from server.db import engine
+from server.db import engine, include_schema_object
 
 target_metadata = SQLModel.metadata
 
@@ -27,7 +27,8 @@ def run_migrations_online() -> None:
 
 def _run(connection) -> None:
     # render_as_batch: SQLite can't ALTER most things; batch mode rebuilds tables safely.
-    context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
+    context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True,
+                      include_object=include_schema_object)
     with context.begin_transaction():
         context.run_migrations()
 

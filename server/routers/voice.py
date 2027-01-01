@@ -13,6 +13,7 @@ from .. import events, jobs
 from ..db import get_session
 from ..models import Chapter, Project, VoiceProfile, VoiceSample
 from ..models.base import now
+from ..services import access, profile_versions, span_origins
 from ..voice import learn as learn_mod
 from ..voice.analyze import burrows_delta, compute_traits, match
 from ..voice.ingest import MAX_UPLOAD_BYTES, clean, read_upload
@@ -68,6 +69,7 @@ def list_samples(project_id: str, session: Session = Depends(get_session)):
 async def add_sample(project_id: str, request: Request, session: Session = Depends(get_session)):
     """JSON {text, title} or {chapter: n} / {source: "chapter:n"}; or multipart with `file` (+ title)."""
     _project(session, project_id)
+    chapter_key = ""
     ctype = request.headers.get("content-type", "")
     title, source = "", "upload"
     if ctype.startswith("multipart/form-data"):
@@ -97,6 +99,7 @@ async def add_sample(project_id: str, request: Request, session: Session = Depen
                 raise HTTPException(400, "source must be chapter:<n>") from None
         if n is not None:
             ch = _chapter(session, project_id, n)
+            chapter_key = ch.id
             text, source = clean(ch.text), f"chapter:{n}"
             title = body.title or f"Chapter {n}" + (f": {ch.title}" if ch.title else "")
         else:
@@ -104,7 +107,7 @@ async def add_sample(project_id: str, request: Request, session: Session = Depen
     if not text.strip():
         raise HTTPException(400, "Sample is empty")
     words = len(text.split())
-    sample = VoiceSample(project_id=project_id, title=title or " ".join(text.split()[:6]),
+    sample = VoiceSample(project_id=project_id, chapter_key=chapter_key, title=title or " ".join(text.split()[:6]),
                          text=text, word_count=words, source=source)
     session.add(sample)
     session.commit()
@@ -119,6 +122,8 @@ def delete_sample(project_id: str, sample_id: str, session: Session = Depends(ge
     if not s or s.project_id != project_id:
         raise HTTPException(404, "Sample not found")
     session.delete(s)
+    session.flush()
+    profile_versions.refresh(session, project_id, "Sample removed")
     session.commit()
     events.publish(project_id, "voice.updated", {"deleted": sample_id})
 
@@ -126,6 +131,7 @@ def delete_sample(project_id: str, sample_id: str, session: Session = Depends(ge
 # --------------------------------------------------------------- profile
 
 class ProfileOut(BaseModel):
+    stale: bool = False
     exists: bool
     traits: dict
     signature_moves: list
@@ -145,7 +151,7 @@ def _profile_out(session: Session, pid: str) -> ProfileOut:
     if not prof:
         return ProfileOut(exists=False, traits={}, signature_moves=[], never=[], lift="me_plus_lift",
                           style_guide="", words_analyzed=0, sample_count=len(samples), sample_words=sum(samples))
-    return ProfileOut(exists=bool(prof.traits), traits=prof.traits or {}, signature_moves=prof.signature_moves or [],
+    return ProfileOut(stale=span_origins.stale(session, prof), exists=bool(prof.traits), traits=prof.traits or {}, signature_moves=prof.signature_moves or [],
                       never=prof.never or [], lift=prof.lift, style_guide=prof.style_guide,
                       words_analyzed=prof.words_analyzed, sample_count=len(samples), sample_words=sum(samples),
                       trait_rows=match(prof.traits, prof.traits)["traits"] if prof.traits else [],
@@ -183,8 +189,9 @@ def patch_profile(project_id: str, body: ProfilePatch, session: Session = Depend
 
 @router.post("/projects/{project_id}/voice/learn", status_code=202)
 def learn_voice(project_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     _project(session, project_id)
-    if not session.exec(select(VoiceSample.id).where(VoiceSample.project_id == project_id)).first():
+    if not learn_mod.combined_text(session, project_id)[0].strip():
         raise HTTPException(400, "Add at least one writing sample first.")
     run = jobs.submit(project_id, "voice", lambda rid: learn_mod.learn(project_id, rid))
     return {"run_id": run.id, "status": run.status}
@@ -194,7 +201,7 @@ def learn_voice(project_id: str, session: Session = Depends(get_session)):
 
 def _require_traits(session: Session, pid: str) -> tuple[dict, str]:
     prof = session.exec(select(VoiceProfile).where(VoiceProfile.project_id == pid)).first()
-    if prof and prof.traits:
+    if prof and prof.traits and not span_origins.stale(session, prof):
         return prof.traits, ""
     text, _ = learn_mod.combined_text(session, pid)
     if not text.strip():

@@ -89,11 +89,11 @@ jobs:
         run: python -m scripts.eval --suite all --provider stub --out "${{ runner.temp }}/eval-results"
 
   postgres:
-    name: Postgres
+    name: PostgreSQL 16 and pgvector
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -109,6 +109,7 @@ jobs:
     env:
       # Each test gets its own schema on this server (tests/conftest.py).
       NOVEL_OS_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/novel_os_test
+      NOVEL_OS_TEST_PGVECTOR: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -125,6 +126,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt "psycopg[binary]>=3.1"
+
+      - name: Enable pgvector in the disposable CI database
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d novel_os_test -v ON_ERROR_STOP=1 -f scripts/enable_pgvector.sql
 
       - name: pytest on Postgres
         run: python -m pytest tests -q -o addopts=""

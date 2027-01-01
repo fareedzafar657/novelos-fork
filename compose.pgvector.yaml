@@ -1,0 +1,20 @@
+# Standalone, opt-in target. No API, live data directory or existing Postgres volume.
+name: novelos-rehearsal
+services:
+  pgvector:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: rehearsal
+      POSTGRES_PASSWORD: ${NOVEL_OS_REHEARSAL_PASSWORD:?Set a disposable database password}
+      POSTGRES_DB: novel_os_rehearsal
+    ports:
+      - "127.0.0.1:${NOVEL_OS_REHEARSAL_PORT:-55432}:5432"
+    volumes:
+      - ./scripts/enable_pgvector.sql:/docker-entrypoint-initdb.d/10-vector.sql:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U rehearsal -d novel_os_rehearsal -Atc 'SELECT NULL::vector' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

@@ -205,6 +205,9 @@ def test_draft_writes_text_version_and_facts(client, project, monkeypatch):
     pid = project["id"]
     chid = add_chapter(pid, 1, synopsis="Iris finds the key.")
     fake_llm(monkeypatch, DRAFT)
+    agents = client.get(f"/api/projects/{pid}/agents").json()
+    aid = next(a["id"] for a in agents if a["role"] == "scribe")
+    client.patch(f"/api/projects/{pid}/agents/{aid}", json={"grants": {"draft_facts": "auto"}})
     r = client.post(f"/api/projects/{pid}/chapters/1/tasks/draft")
     assert r.status_code == 202
     with Session(engine()) as s:

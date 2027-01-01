@@ -110,3 +110,36 @@ def test_agent_context_uses_the_chapter_being_written(client, project):
         rulings = [m.content for m in ctx.author_rulings(s, pid, agent.id)]
         assert "Iris opens her eyes in the photograph." in rulings  # the current ruling binds
         assert "Iris keeps her eyes closed in the photograph." not in rulings  # the retconned one does not
+
+
+def test_attribute_paraphrase_respects_history_and_visibility(client, project):
+    pid = project["id"]
+    query = "What hue was the gateway?"
+    with Session(engine()) as s:
+        old = mem.remember(s, pid, "fact", "The garden entrance was green.", chapter=1)
+        new = mem.supersede(s, pid, old.id, "The garden entrance is now white.", at_chapter=4)
+        mem.remember(s, pid, "fact", "The gateway was locked.", chapter=2)
+        mem.remember(s, pid, "fact", "The garden wall was green.", chapter=2)
+        agent = runtime.ensure_cast(s, pid)[1]
+        private = mem.remember(s, pid, "fact", "The gateway hue was black.", agent_id=agent.id, pinned=True)
+        for cut, expected, excluded in ((3, old, new), (4, new, old), (None, new, old)):
+            rows = mem.recall(s, pid, query, as_of=cut, touch=False, local_only=True)
+            assert rows[0].id == expected.id
+            assert {private.id, excluded.id}.isdisjoint(m.id for m in rows)
+
+
+def test_entrance_question_on_both_public_recall_paths(client, project):
+    pid = project["id"]
+    root = f"/api/projects/{pid}"
+    with Session(engine()) as s:
+        original = mem.remember(s, pid, "fact", "The orchard gate is painted blue.", chapter=1)
+        replacement = mem.supersede(s, pid, original.id, "The orchard gate was repainted red.", at_chapter=3)
+        early, late = original.id, replacement.id
+        mem.remember(s, pid, "fact", "Lena lives in the valley house by the market.", chapter=2)
+    query = "What hue was the entrance?"
+    for cut, expected in ((2, early), (3, late)):
+        rows = client.post(root + "/memory/recall", json={"query": query, "as_of": cut, "k": 1}).json()
+        assert [row["id"] for row in rows] == [expected]
+        result = client.post(root + "/retrieval/search", json={"query": query, "chapter": cut}).json()
+        assert result["fallback"]
+        assert [row["id"] for row in result["hits"]] == [expected]

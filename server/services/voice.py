@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlmodel import Session, select
 
 from ..models import VoiceProfile
+from . import span_origins
 
 LIFT_NOTES = {
     "pure_me": "Lift: pure me. Match the author exactly; do not add techniques they don't use.",
@@ -20,7 +21,7 @@ def get_style_guide(session: Session, project_id: str) -> str:
     Injected into Scribe / Editor / Curator prompts by the agent runtime.
     """
     prof = session.exec(select(VoiceProfile).where(VoiceProfile.project_id == project_id)).first()
-    if not prof or not (prof.style_guide or prof.never):
+    if not prof or not (prof.style_guide or prof.never) or span_origins.stale(session, prof):
         return ""
     parts = []
     if prof.style_guide:

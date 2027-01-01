@@ -1,0 +1,18 @@
+{
+  "events": [
+    {"id":"birth","label":"Trainee's birthday","kind":"birth","earliest":"0000-10-10T00:00","order":5,"evidence":"Practice roster"},
+    {"id":"leave","label":"Depart Reed Post","kind":"departure","earliest":"0012-10-07T08:00","order":1,"place":"post","evidence":"Practice itinerary"},
+    {"id":"lesson","label":"Lesson at East Gate","kind":"lesson","earliest":"0012-10-09T12:00","order":2,"evidence":"Lesson schedule"},
+    {"id":"cutoff","label":"Registration closes","kind":"deadline","earliest":"0012-10-10T12:00","order":3,"evidence":"Exam notice"},
+    {"id":"exam","label":"Exam begins","kind":"event","earliest":"0012-10-11T12:00","order":4,"evidence":"Exam notice"}
+  ],
+  "places": [
+    {"id":"post","label":"Reed Post","kind":"settlement","evidence":"Practice atlas"},
+    {"id":"east","label":"East Gate","aliases":["East Arch"],"kind":"settlement","evidence":"Practice atlas"},
+    {"id":"bridge","label":"Old bridge","kind":"landmark","evidence":"Practice atlas"}
+  ],
+  "routes":[{"id":"road","label":"Bridge road","origin":"post","destination":"east","minimum":2880,"maximum":4320,"via":["bridge"],"evidence":"Practice itinerary"}],
+  "journeys":[{"id":"team","label":"Exam journey","route":"road","departure":"leave","birth":"birth","registration":"cutoff","lesson":"lesson","exam":"exam","courier":360,"evidence":"Team schedule"}],
+  "skills":[],
+  "uses":[]
+}

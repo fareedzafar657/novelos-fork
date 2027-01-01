@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Badge, Page, PageHeader, Skeleton } from "@/components/ui/page";
 import { GettingStarted } from "@/components/getting-started";
+import { WorkspaceSetup } from "@/components/onboarding/workspace-setup";
+import { RecoveryPanel } from "@/components/transfer/recovery-panel";
 import { ImportSheet } from "@/components/transfer/import-sheet";
 import { FirstRunImport } from "@/components/onboarding/first-run-import";
 import { FirstRunModel, hasSkippedModelSetup, subscribeModelSetup, useModelSetupNeeded } from "@/components/onboarding/first-run-model";
@@ -77,6 +79,8 @@ function Library() {
         }
       />
 
+      <WorkspaceSetup />
+      <RecoveryPanel projects={data ?? []} />
       <GettingStarted projects={data ?? []} />
       <ImportSheet open={importOpen} onClose={closeImport} onDone={(p) => { closeImport(); opened(p); }} />
 
@@ -139,6 +143,7 @@ function BookCard({ p }: { p: Project }) {
         <Badge>{p.status}</Badge>
       </div>
       <p className="mt-1 text-[13px] text-body">{p.genre || "No genre yet"} · {p.chapter_count} chapters</p>
+      {p.universe && <p className="mt-1 truncate text-xs text-gall">{p.universe.name} / v{p.universe.number}</p>}
       <ProgressBar className="mt-4" value={p.word_count} max={p.target_words} />
       <p className="mt-2 text-[12px] text-muted">{fmt(p.word_count)} of {fmt(p.target_words)} words · {pct}%</p>
     </Link>

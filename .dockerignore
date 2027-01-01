@@ -34,6 +34,7 @@ requirements-dev.txt
 pytest.ini
 
 # Runtime data, secrets and user uploads: never bake them into an image
+/.novelos-db/
 data
 outputs
 projects
@@ -63,3 +64,7 @@ web/coverage
 *.swo
 *.tmp
 **/*.orig
+
+# Local planning and code intelligence
+/planning/
+/graphify-out/

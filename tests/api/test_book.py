@@ -1,6 +1,28 @@
 ﻿from sqlmodel import Session, select
 
 
+def test_repeated_chapter_tail_keeps_snapshot_boundary(monkeypatch):
+    from server.services import book
+
+    matcher = book.difflib.SequenceMatcher
+    lengths = []
+
+    def measure(junk, a, b, **kwargs):
+        lengths.append((len(a), len(b)))
+        return matcher(junk, a, b, **kwargs)
+
+    monkeypatch.setattr(book.difflib, "SequenceMatcher", measure)
+    chapter = "The boat sailed under the arch. " * 1000
+    assert book.changed_words(chapter, chapter + "dawn") == 1
+    assert book.changed_words(chapter + "dawn", chapter) == 1
+    assert not lengths
+    for n in (book.AUTO_SNAPSHOT_WORDS, book.AUTO_SNAPSHOT_WORDS + 1):
+        assert book.changed_words(chapter + "day " * n, chapter + "night " * n) == n
+        assert lengths[-1] == (n, n)
+    assert book.changed_words("day day day night", "day day day day") == 1
+    assert lengths[-1] == (4, 4)
+
+
 def _sample(client):
     r = client.post("/api/projects/sample")
     assert r.status_code == 201

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -25,11 +26,16 @@ from ..models import (
     PlotThread,
     Project,
 )
+from ..models.authorship import Classification, Edit, Undo
 from ..models.base import now
+from ..models.suggest_extra import Suggestion
+from ..services import access, draft_plan, retention, span_origins, story_evidence, writing_modes
 from ..services import book as svc
 from ..services.continuity import continuity_findings
+from ..services.revisions import WriteGuard, guard, receipt
 from .projects import ProjectOut, get_project
 from .projects import _out as project_out
+from .universes import private
 
 router = APIRouter(tags=["book"])
 P = "/projects/{project_id}"
@@ -46,6 +52,7 @@ def _touch(session: Session, project_id: str) -> None:
 
 class ChapterRow(BaseModel):
     id: str
+    revision: int
     number: int
     title: str
     act: int
@@ -76,7 +83,9 @@ class ChapterIn(BaseModel):
     text: str = ""
 
 
-class ChapterPatch(BaseModel):
+class ChapterPatch(WriteGuard):
+    edits: list[Edit] | None = None
+    preserve_previous: bool = False
     title: str | None = None
     act: int | None = None
     pov: str | None = None
@@ -94,7 +103,7 @@ class ReorderIn(BaseModel):
 
 
 def _row(c: Chapter, agent_names: dict[str, str], full: bool = False):
-    base: dict[str, Any] = {"id": c.id, "number": c.number, "title": c.title, "act": c.act, "pov": c.pov,
+    base: dict[str, Any] = {"id": c.id, "revision": c.revision, "number": c.number, "title": c.title, "act": c.act, "pov": c.pov,
                             "status": c.status, "synopsis": c.synopsis, "beats": c.beats or [],
                             "word_count": c.word_count, "target_words": c.target_words,
                             "assigned_agent_id": c.assigned_agent_id,
@@ -118,9 +127,20 @@ def _chapters(session: Session, project_id: str) -> list[Chapter]:
     return list(session.exec(select(Chapter).where(col(Chapter.project_id) == project_id).order_by(col(Chapter.number))).all())
 
 
+def _discard_suggestions(session: Session, c: Chapter) -> None:
+    # These anchors are number-based. Never attach them to a different chapter.
+    session.exec(sa_delete(Suggestion).where(col(Suggestion.project_id) == c.project_id,
+                                             col(Suggestion.chapter) == c.number,
+                                             col(Suggestion.status) == "open"))
+
+
 def _renumber(session: Session, ordered: list[Chapter]) -> None:
     """Two passes so the (project_id, number) unique constraint never collides."""
+    retention.renumber_links(session, ordered)
     for i, c in enumerate(ordered):
+        if c.number != i + 1:
+            guard(session, c, None, "move")
+            _discard_suggestions(session, c)
         c.number = -(i + 1)
         session.add(c)
     session.flush()
@@ -149,8 +169,10 @@ def create_chapter(project_id: str, body: ChapterIn, session: Session = Depends(
     data = body.model_dump()
     data["act"] = data["act"] or (last.act if last else 1)
     c = Chapter(project_id=project_id, number=(last.number + 1) if last else 1,
+                origins=span_origins.single(body.text, "human", "manual"),
                 word_count=svc.word_count(body.text), **data)
     session.add(c)
+    story_evidence.scan(session, c)
     _touch(session, project_id)
     session.commit()
     session.refresh(c)
@@ -163,36 +185,151 @@ def read_chapter(project_id: str, n: int, session: Session = Depends(get_session
     return _row(_chapter(session, project_id, n), _agent_names(session, project_id), full=True)
 
 
+WRITING = P + "/chapters/{n}/writing"
+
+
+@router.get(WRITING + "/origins", dependencies=[Depends(private)])
+def origins(project_id: str, n: int, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    revisions = {c.id: c.revision for c in session.exec(select(Chapter).where(Chapter.project_id == project_id))}
+    return {**span_origins.report(ch), "revisions": revisions, "chapter_id": ch.id}
+
+
+@router.post(WRITING + "/origins", response_model=ChapterOut, dependencies=[Depends(private)])
+def classify(project_id: str, n: int, body: Classification, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    for target in span_origins.classify(session, project_id, ch, body):
+        events.publish(project_id, "chapter.updated", {"number": target.number, "id": target.id})
+    return _row(ch, _agent_names(session, project_id), full=True)
+
+
+@router.post(WRITING + "/undo", response_model=ChapterOut, dependencies=[Depends(private)])
+def undo_proposal(project_id: str, n: int, body: Undo, session: Session = Depends(get_session)):
+    ch = _chapter(session, project_id, n)
+    text, data, a, b, original = span_origins.undo(ch, body.receipt, session)
+    doc = writing_modes.patched_doc(ch, writing_modes.Span(start=a, end=b), original, text)
+    patch = ChapterPatch(text=text, doc=doc, chapter_id=body.chapter_id, expected_revision=body.revision)
+    return _save_chapter(project_id, n, patch, session, restored=data)
+
+
+@router.post(WRITING + "/plan", dependencies=[Depends(private)])
+def director_plan(project_id: str, n: int, body: draft_plan.Request, session: Session = Depends(get_session)):
+    return draft_plan.execute(session, project_id, n, body)
+
+
+@router.post(WRITING + "/enter", dependencies=[Depends(private)])
+def enter_mode(project_id: str, n: int, body: writing_modes.Transition, session: Session = Depends(get_session)):
+    _, agent = writing_modes.authorize(session, project_id, n, body)
+    return {"mode": body.mode, "agent": agent.name if agent else None}
+
+
+@router.post(WRITING + "/start", dependencies=[Depends(private)])
+def start_writing(project_id: str, n: int, body: writing_modes.Command, session: Session = Depends(get_session)):
+    return writing_modes.start(session, project_id, n, body)
+
+
+@router.post(WRITING + "/status", dependencies=[Depends(private)])
+def writing_status(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+    # Tickets identify immutable proposals. Apply the full permission, revision
+    # and Director/dialogue checks without returning text on a background poll.
+    result = writing_modes.result(session, project_id, n, body)
+    return {"current": result["status"] == "done"}
+
+
+@router.post(WRITING + "/result", dependencies=[Depends(private)])
+def writing_result(project_id: str, n: int, body: writing_modes.Ticket, session: Session = Depends(get_session)):
+    return writing_modes.result(session, project_id, n, body)
+
+
+@router.post(WRITING + "/discard", dependencies=[Depends(private)])
+def discard_writing(project_id: str, n: int, body: writing_modes.Ticket):
+    writing_modes.discard(project_id, n, body)
+    return {"discarded": True}
+
+
+@router.post(WRITING + "/accept", response_model=ChapterOut, dependencies=[Depends(private)])
+def accept_writing(project_id: str, n: int, body: writing_modes.Acceptance, session: Session = Depends(get_session)):
+    entry, ch, updated, doc = writing_modes.accept(session, project_id, n, body)
+    patch = ChapterPatch(text=updated, doc=doc,
+                         expected_revision=entry.command.revision, chapter_id=ch.id,
+                         operation_id=entry.run_id)
+    return _save_chapter(project_id, n, patch, session, entry)
+
+
 @router.patch(P + "/chapters/{n}", response_model=ChapterOut)
 def update_chapter(project_id: str, n: int, body: ChapterPatch, session: Session = Depends(get_session)):
+    return _save_chapter(project_id, n, body, session)
+
+
+def _save_chapter(project_id: str, n: int, body: ChapterPatch, session: Session,
+                  proposal: writing_modes.Preview | None = None, restored: dict | None = None):
     c = _chapter(session, project_id, n)
-    data = body.model_dump(exclude_unset=True)
+    if not guard(session, c, body, "patch"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    data = body.model_dump(exclude_unset=True, exclude={*WriteGuard.model_fields, "preserve_previous", "edits"})
+    if any(v is None for k, v in data.items() if k != "assigned_agent_id"):
+        raise HTTPException(422, "Chapter fields cannot be null.")
+    if "text" in data and data["text"] != c.text:
+        retention.preserve_scenes(session, c, data["text"])
+        data.setdefault("doc", {})
+    if proposal:
+        before = svc.snapshot(session, c, note="Before " + proposal.command.mode)
+        target = proposal.command.target
+        kind = "ai-assisted" if proposal.command.mode in ("revision", "collaborative") else "ai-generated"
+        source = "director" if proposal.director_key else (
+            f"proposal:{before.id}:{target.start}:{target.end}:{span_origins.digest(proposal.text)}")
+        c.origins = span_origins.replace(c, target.start, target.end, proposal.text, kind, source)
+    elif restored is not None:
+        svc.snapshot(session, c, note="Before undoing accepted prose")
+        c.origins = restored
+    elif body.preserve_previous:
+        svc.snapshot(session, c, note="Before resolving conflict")
+    if "text" in data and not proposal and restored is None and (body.edits or data["text"] != c.text):
+        c.origins = (span_origins.changed(c, data["text"], "unknown", "recovery") if body.preserve_previous
+                     else span_origins.transactions(c, data["text"], body.edits or []))
     previous = c.text
     was_final = c.status == "final"
     for k, v in data.items():
         if k == "assigned_agent_id" and v == "":
             v = None
         setattr(c, k, v)
+    if proposal:
+        version = svc.snapshot(session, c, kind="revision", note="Accepted " + proposal.command.mode,
+                               produced_by="agent:" + proposal.agent)
+        version.model = proposal.model
     if "text" in data:
+        story_evidence.scan(session, c)
         c.word_count = svc.word_count(c.text)
         if c.status == "planned" and c.word_count > 0:
             c.status = "drafting"
     c.updated_at = now()
     session.add(c)
-    if "text" in data and c.text != previous:
-        svc.maybe_auto_snapshot(session, c, previous)
+    if "text" in data or "doc" in data:
+        stamp = now().replace(tzinfo=None)
+        auto = svc.maybe_auto_snapshot(session, c, previous) if c.text != previous else None
+        if auto or c.recovery_at is None:
+            c.recovery_at = stamp
+        elif stamp - c.recovery_at >= timedelta(minutes=5):
+            svc.snapshot(session, c, note="Timed recovery", automatic=True)
+            c.recovery_at = stamp
     _touch(session, project_id)
-    session.commit()
+    session.flush()
     session.refresh(c)
-    events.publish(project_id, "chapter.updated", {"number": c.number, "id": c.id})
-    if c.status == "final" and not was_final:  # committed: the cast reflects on it in the background
-        reflect.schedule(project_id, c.number)
-    return _row(c, _agent_names(session, project_id), full=True)
+    result = _row(c, _agent_names(session, project_id), full=True)
+    became_final = c.status == "final" and not was_final
+    session.commit()
+    events.publish(project_id, "chapter.updated", {"number": n, "id": result.id})
+    if became_final and not access.policy(session, project_id):
+        reflect.schedule(project_id, n)
+    return result
 
 
 @router.delete(P + "/chapters/{n}", status_code=204)
-def delete_chapter(project_id: str, n: int, session: Session = Depends(get_session)):
+def delete_chapter(project_id: str, n: int, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    guard(session, c, body, "delete")
+    retention.archive_chapter(session, c)
+    _discard_suggestions(session, c)
     session.exec(sa_delete(ChapterVersion).where(col(ChapterVersion.chapter_id) == c.id))
     session.delete(c)
     session.flush()
@@ -231,7 +368,7 @@ class VersionOut(BaseModel):
     draft_id: str | None = None
 
 
-class SnapshotIn(BaseModel):
+class SnapshotIn(WriteGuard):
     note: str = ""
     kind: str = "snapshot"
 
@@ -260,7 +397,13 @@ def list_versions(project_id: str, n: int, session: Session = Depends(get_sessio
 @router.post(P + "/chapters/{n}/versions", response_model=VersionOut, status_code=201)
 def create_version(project_id: str, n: int, body: SnapshotIn, session: Session = Depends(get_session)):
     c = _chapter(session, project_id, n)
+    guard(session, c, body, "snapshot", snapshot=True)
+    key = receipt(body.operation_id, c.id, body.model_dump())[:32] if body.operation_id else None
+    if key and (existing := session.get(ChapterVersion, key)):
+        return _vout(existing)
     v = svc.snapshot(session, c, kind=body.kind or "snapshot", note=body.note)
+    if key:
+        v.id = key
     session.commit()
     session.refresh(v)
     events.publish(project_id, "chapter.updated", {"number": c.number, "version": v.id})
@@ -268,16 +411,19 @@ def create_version(project_id: str, n: int, body: SnapshotIn, session: Session =
 
 
 @router.post(P + "/versions/{version_id}/restore", response_model=ChapterOut)
-def restore_version(project_id: str, version_id: str, session: Session = Depends(get_session)):
+def restore_version(project_id: str, version_id: str, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     v = session.get(ChapterVersion, version_id)
     c = session.get(Chapter, v.chapter_id) if v else None
     if not v or not c or c.project_id != project_id:
         raise HTTPException(404, "Version not found")
-    if c.text != v.text:
+    if not guard(session, c, body, f"restore:{version_id}"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before restore")
+    c.origins = v.origins
     c.text = v.text
     c.word_count = svc.word_count(v.text)
-    c.doc = {}  # the editor rebuilds its document from the restored text
+    c.doc = v.doc or {}
     c.updated_at = now()
     session.add(c)
     _touch(session, project_id)
@@ -288,7 +434,7 @@ def restore_version(project_id: str, version_id: str, session: Session = Depends
 
 
 @router.post(P + "/versions/{version_id}/use", response_model=ChapterOut)
-def use_alternate(project_id: str, version_id: str, session: Session = Depends(get_session)):
+def use_alternate(project_id: str, version_id: str, body: WriteGuard | None = None, session: Session = Depends(get_session)):
     """Make a best-of-N alternate the current text. Recorded as a new draft version, not a restore."""
     v = session.get(ChapterVersion, version_id)
     c = session.get(Chapter, v.chapter_id) if v else None
@@ -296,13 +442,16 @@ def use_alternate(project_id: str, version_id: str, session: Session = Depends(g
         raise HTTPException(404, "Version not found")
     if v.kind != "candidate":
         raise HTTPException(400, "Only alternates can be chosen")
-    if c.text != v.text:
+    if not guard(session, c, body, f"alternate:{version_id}"):
+        return _row(c, _agent_names(session, project_id), full=True)
+    if c.text != v.text or c.doc != v.doc:
         svc.snapshot(session, c, kind="snapshot", note="Before choosing an alternate")
-    session.add(ChapterVersion(chapter_id=c.id, kind="draft", text=v.text, word_count=svc.word_count(v.text),
+    c.origins = v.origins or span_origins.single(v.text, "ai-generated", "alternate")
+    session.add(ChapterVersion(chapter_id=c.id, origins=c.origins, kind="draft", text=v.text, doc=v.doc, word_count=svc.word_count(v.text),
                                produced_by="author", note="chosen from alternates"))
     c.text = v.text
     c.word_count = svc.word_count(v.text)
-    c.doc = {}  # the editor rebuilds its document from the new text
+    c.doc = v.doc or {}
     c.updated_at = now()
     session.add(c)
     _touch(session, project_id)
@@ -532,6 +681,8 @@ def delete_thread(project_id: str, thread_id: str, session: Session = Depends(ge
 class ExemptionIn(BaseModel):
     key: str
     reason: str = ""
+    review_token: str | None = None
+    as_of: int | None = None
     message: str = ""  # the finding's text, so the decision memory reads well
 
 
@@ -542,12 +693,20 @@ class ExemptionOut(BaseModel):
     created_at: str
 
 
+def _review_token(pid: str, revision: int | None, chapter: int | None, finding: dict) -> str:
+    return receipt("review", pid, {"policy_revision": revision, "chapter": chapter, "finding": finding})
+
+
 @router.get(P + "/continuity")
 def get_continuity(project_id: str, chapter: int | None = Query(None), session: Session = Depends(get_session)):
     get_project(session, project_id)
     findings = continuity_findings(session, project_id, chapter)
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("critical", "warning", "info")}
-    return {"findings": findings, "counts": counts}
+    policy = access.policy(session, project_id)
+    for f in findings:
+        token = _review_token(project_id, policy.revision if policy else None, chapter, f)
+        f.update(review_token=token, as_of=chapter)
+    return {"findings": findings, "counts": counts, "coverage": {"deterministic": "complete", "model": "not_run"}}
 
 
 @router.get(P + "/continuity/exemptions", response_model=list[ExemptionOut])
@@ -561,19 +720,34 @@ def list_exemptions(project_id: str, session: Session = Depends(get_session)):
 @router.post(P + "/continuity/exemptions", response_model=ExemptionOut, status_code=201)
 def create_exemption(project_id: str, body: ExemptionIn, session: Session = Depends(get_session)):
     get_project(session, project_id)
+    # Serialize repeat approvals even when two tabs submit the same finding.
+    session.exec(select(Project).where(Project.id == project_id).with_for_update()).one()
+    policy = access.policy(session, project_id)
+    if policy:
+        access.lock(session, policy, policy.revision)
     existing = session.exec(select(ContinuityExemption).where(
         ContinuityExemption.project_id == project_id, ContinuityExemption.finding_key == body.key)).first()
     if existing:
         x = existing
     else:
+        if policy or body.review_token:
+            current = next((f for f in continuity_findings(session, project_id, body.as_of)
+                            if f["key"] == body.key), None)
+            if not current or body.review_token != _review_token(
+                project_id, policy.revision if policy else None, body.as_of, current
+            ):
+                raise HTTPException(409, "Review the current finding before marking it intentional.")
+            body.message = current["message"]
         x = ContinuityExemption(project_id=project_id, finding_key=body.key, reason=body.reason)
+        if policy:
+            access.record(session, policy, "review.intentional", policy.owner, ["exemption:" + x.id])
         session.add(x)
         what = body.message or body.key
         content = f"The author ruled this intentional, not a continuity error: {what}"
         if body.reason:
             content += f" Reason: {body.reason}"
         session.add(Memory(project_id=project_id, agent_id=None, kind="decision", content=content,
-                           source="author", importance=0.8))
+                           source="exemption:" + x.id, importance=0.8))
         session.commit()
         session.refresh(x)
         events.publish(project_id, "memory.created", {"kind": "decision"})
@@ -587,9 +761,18 @@ def delete_exemption(project_id: str, key: str, session: Session = Depends(get_s
         ContinuityExemption.project_id == project_id, ContinuityExemption.finding_key == key)).all()
     if not rows:
         raise HTTPException(404, "Exemption not found")
+    policy = access.policy(session, project_id)
+    if policy:
+        access.lock(session, policy, policy.revision, advance=True)
+        access.record(session, policy, "review.revoke", policy.owner, ["exemption:" + x.id for x in rows])
     for x in rows:
+        for m in session.exec(select(Memory).where(
+            Memory.project_id == project_id, Memory.kind == "decision", Memory.source == "exemption:" + x.id
+        )).all():
+            session.delete(m)
         session.delete(x)
     session.commit()
+    events.publish(project_id, "memory.deleted", {"kind": "decision"})
     events.publish(project_id, "codex.updated", {"exemption": key, "deleted": True})
 
 

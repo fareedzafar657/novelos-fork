@@ -93,12 +93,15 @@ def _sentence(sents: list[str], index) -> str | None:
     return sents[i - 1] if 1 <= i <= len(sents) else None
 
 
-def extract_claims(session: Session, agent: Agent | None, chapter: Chapter) -> list[dict]:
+def extract_claims(session: Session, agent: Agent | None, chapter: Chapter,
+                   missing: set[int] | None = None) -> list[dict]:
     sents, body = _numbered(chapter.text)
     raw, _route, _model = llm.complete(session, EXTRACT_SYSTEM,
                                        f"Chapter {chapter.number}, sentences:\n\n{body}", agent=agent)
     items = _parse(raw, "[", "]")
     if not isinstance(items, list):
+        if missing is not None:
+            missing.add(chapter.number)
         return []
     out = []
     for it in items:
@@ -110,6 +113,8 @@ def extract_claims(session: Session, agent: Agent | None, chapter: Chapter) -> l
             continue  # no sentence it cites: dropped
         out.append({"type": it["type"], "subject": subject, "claim": claim, "quote": quote,
                     "chapter": chapter.number, "index": int(it["sentence"])})
+    if missing is not None and len(items) != len(out):
+        missing.add(chapter.number)
     return out
 
 
@@ -177,7 +182,9 @@ def adjudicate_batch(session: Session, agent: Agent | None, pairs: list[tuple[di
 
 def _finding_from_verdict(verdict, a: dict, b: dict, sentences: dict[int, list[str]],
                           entries: Sequence[CodexEntry]) -> tuple[dict | None, bool]:
-    if not isinstance(verdict, dict) or verdict.get("conflict") is not True:
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("conflict"), bool):
+        return None, True
+    if not verdict["conflict"]:
         return None, False
     evidence = verdict.get("evidence")
     if not isinstance(evidence, list) or not evidence:
@@ -220,11 +227,14 @@ def run_check(session: Session, project_id: str, run_id: str = "", agent: Agent 
     written = [c for c in chapters if c.word_count > 0 and c.text.strip()]
     sentences = {c.number: _sentences(c.text) for c in written}
     claims: list[dict] = []
+    missing: set[int] = set()
     for c in written:
         if run_id:
             jobs.check(run_id)
-        claims.extend(extract_claims(session, agent, c))
-    pairs = pair_claims(claims, entries)
+        claims.extend(extract_claims(session, agent, c, missing))
+    pairs = pair_claims(claims, entries, limit=MAX_PAIRS + 1)
+    truncated = len(pairs) > MAX_PAIRS
+    pairs = pairs[:MAX_PAIRS]
     if run_id:
         jobs.check(run_id)
     found, dropped = [], 0
@@ -233,6 +243,14 @@ def run_check(session: Session, project_id: str, run_id: str = "", agent: Agent 
             dropped += 1
         elif f is not None:
             found.append(f)
+    if run_id:
+        jobs.check(run_id)
+    coverage = {"model": "incomplete" if missing or dropped or truncated or not written else "complete",
+                "missing_chapters": sorted(missing), "truncated": truncated}
+    if coverage["model"] != "complete":
+        # A partial rerun must not erase the previous verified evidence.
+        return {"chapters": len(written), "claims": len(claims), "pairs": len(pairs),
+                "findings": 0, "dropped": dropped, "coverage": coverage, "status": "INCOMPLETE"}
     for old in session.exec(select(GuardianFinding).where(GuardianFinding.project_id == project_id)).all():
         session.delete(old)
     seen_keys = set()
@@ -243,7 +261,8 @@ def run_check(session: Session, project_id: str, run_id: str = "", agent: Agent 
         session.add(GuardianFinding(project_id=project_id, run_id=run_id, **f))
     session.commit()
     return {"chapters": len(written), "claims": len(claims), "pairs": len(pairs),
-            "findings": len(seen_keys), "dropped": dropped}
+            "findings": len(seen_keys), "dropped": dropped, "coverage": coverage,
+            "status": "WARNING" if seen_keys else "PASS"}
 
 
 def guardian_agent(session: Session, project_id: str) -> Agent | None:

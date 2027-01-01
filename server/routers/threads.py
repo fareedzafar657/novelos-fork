@@ -9,6 +9,7 @@ from sqlmodel import Session, col, select
 from ..agents import runtime
 from ..db import get_session
 from ..models import Message, Project, Thread
+from ..services import access
 
 router = APIRouter(tags=["threads"])
 
@@ -90,21 +91,25 @@ def list_messages(pid: str, tid: str, limit: int = 200, s: Session = Depends(get
     _thread(s, pid, tid)
     rows = s.exec(select(Message).where(col(Message.thread_id) == tid).order_by(col(Message.created_at).desc())
                   .limit(min(limit, 500))).all()
+    if access.policy(s, pid):
+        # Legacy generated replies are available to their owner for review in Access.
+        return [m_out(m) for m in reversed(rows) if m.sender == "author"]
     return [m_out(m) for m in reversed(rows)]
 
 
 @router.post("/projects/{pid}/threads/{tid}/messages", status_code=201)
 def post_message(pid: str, tid: str, body: MessageIn, s: Session = Depends(get_session)):
-    """Author message. Every @mentioned agent replies (a chat run)."""
+    """Route author mentions to chat or a private evidence review."""
     t = _thread(s, pid, tid)
     if not body.body.strip():
         raise HTTPException(422, "body is required")
-    msg, runs = runtime.author_message(s, pid, t, body.body.strip())
-    return {"message": m_out(msg), "runs": [r.id for r in runs]}
+    msg, runs, question = runtime.author_message(s, pid, t, body.body.strip())
+    return {"message": m_out(msg), "runs": [r.id for r in runs], **({"evidence_query": question} if question else {})}
 
 
 @router.post("/projects/{pid}/threads/{tid}/messages/{mid}/actions/{action}")
 def message_action(pid: str, tid: str, mid: str, action: str, s: Session = Depends(get_session)):
+    access.legacy_only(s, pid)
     _thread(s, pid, tid)
     m = s.get(Message, mid)
     if not m or m.thread_id != tid:

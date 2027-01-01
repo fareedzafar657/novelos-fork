@@ -17,7 +17,7 @@ export function Assignments({ projectId, cast, chapters, onOpenAgent }: {
   const writers = cast.filter((a) => a.role === "scribe" || a.role === "custom");
   const fallback = writers.find((a) => a.role === "scribe" && a.enabled);
   const assign = useMutation({
-    mutationFn: ({ n, aid }: { n: number; aid: string | null }) => agentsApi.assign(projectId, n, aid),
+    mutationFn: ({ n, aid }: { n: number; aid: string | null }) => agentsApi.assign(projectId, n, aid, chapters.find(c => c.number === n)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["p", projectId, "agent"] });
       void qc.invalidateQueries({ queryKey: ["p", projectId, "chapter"] });

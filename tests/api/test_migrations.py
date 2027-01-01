@@ -44,6 +44,7 @@ def test_models_match_migrations(isolated_database):
     db.init_db()
     from server import models  # noqa: F401
     with db.engine().connect() as c:
-        diff = compare_metadata(MigrationContext.configure(c), SQLModel.metadata)
+        ctx = MigrationContext.configure(c, opts={"include_object": db.include_schema_object})
+        diff = compare_metadata(ctx, SQLModel.metadata)
     assert diff == [], diff
     db.reset_engine()

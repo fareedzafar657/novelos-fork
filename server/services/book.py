@@ -14,6 +14,10 @@ AUTO_SNAPSHOT_WORDS = 200
 _WORD = re.compile(r"[\w][\w'’-]*", re.UNICODE)
 
 
+def word_matches(text: str):
+    return _WORD.finditer(text)
+
+
 def words(text: str) -> list[str]:
     return _WORD.findall(text or "")
 
@@ -29,6 +33,18 @@ def changed_words(old: str, new: str) -> int:
         return abs(len(a) - len(b))
     if len(a) + len(b) > 40_000:  # very long chapters: the size delta is enough
         return abs(len(a) - len(b))
+    # Avoid quadratic matching on a repetitive chapter when only its ending
+    # changed. A prefix longer than either tail must be the longest match if
+    # no word in either tail occurs in the prefix. Keep ambiguous alignments
+    # on the original matcher so the automatic snapshot threshold is stable.
+    shorter = min(len(a), len(b))
+    prefix = next((i for i in range(shorter) if a[i] != b[i]), shorter)
+    if prefix == shorter:
+        return abs(len(a) - len(b))
+    if prefix * 2 > max(len(a), len(b)):
+        left, right = a[prefix:], b[prefix:]
+        if set(a[:prefix]).isdisjoint(left + right):
+            a, b = left, right
     changed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag != "equal":
@@ -44,11 +60,12 @@ def last_version(session: Session, chapter_id: str) -> ChapterVersion | None:
 
 
 def snapshot(session: Session, ch: Chapter, kind: str = "snapshot", note: str = "",
-             produced_by: str = "author", text: str | None = None) -> ChapterVersion:
+             produced_by: str = "author", text: str | None = None, *, automatic: bool = False) -> ChapterVersion:
     """Record a version of the chapter. `text` defaults to the chapter's current text; pass it when the
     caller must record the text it is about to overwrite, not whatever the object holds now."""
     body = ch.text if text is None else text
-    v = ChapterVersion(chapter_id=ch.id, kind=kind, text=body, word_count=len(body.split()),
+    v = ChapterVersion(chapter_id=ch.id, origins=ch.origins if body == ch.text else {}, automatic=automatic, kind=kind, text=body, doc=ch.doc if body == ch.text else {},
+                       word_count=len(body.split()),
                        produced_by=produced_by, note=note)
     session.add(v)
     return v
@@ -59,7 +76,7 @@ def maybe_auto_snapshot(session: Session, ch: Chapter, previous_text: str) -> Ch
     last = last_version(session, ch.id)
     base = last.text if last else previous_text if previous_text else ""
     if changed_words(base, ch.text) > AUTO_SNAPSHOT_WORDS:
-        return snapshot(session, ch, kind="snapshot", note="Auto-snapshot")
+        return snapshot(session, ch, kind="snapshot", note="Auto-snapshot", automatic=True)
     return None
 
 

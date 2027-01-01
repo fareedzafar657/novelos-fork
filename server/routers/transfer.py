@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -14,6 +15,7 @@ from ..db import get_session
 from ..importer.backup import RestoreError, build_backup, restore_backup
 from ..importer.parse import MAX_BYTES, ImportError_, ParsedBook, parse_manuscript
 from ..models import Chapter, ChapterVersion, Project
+from ..services import access, retention, span_origins
 from .projects import _out, get_project
 
 router = APIRouter(tags=["transfer"])
@@ -37,7 +39,7 @@ async def _parse(file: UploadFile) -> ParsedBook:
 
 
 @router.post("/projects/import/preview")
-async def preview_import(file: UploadFile = File(...)):
+async def preview_import(file: UploadFile = File(...), destination: Literal["manuscript"] = Form("manuscript")):
     """Parse only: nothing is written."""
     return (await _parse(file)).report()
 
@@ -45,6 +47,7 @@ async def preview_import(file: UploadFile = File(...)):
 @router.post("/projects/import", status_code=201)
 async def import_manuscript(file: UploadFile = File(...), title: str | None = Form(None),
                             author: str | None = Form(None), genre: str | None = Form(None),
+                            destination: Literal["manuscript"] = Form("manuscript"),
                             session: Session = Depends(get_session)):
     book = await _parse(file)
     p = Project(title=(title or "").strip() or book.title, author=(author or "").strip(),
@@ -52,11 +55,12 @@ async def import_manuscript(file: UploadFile = File(...), title: str | None = Fo
     session.add(p)
     session.flush()
     for n, c in enumerate(book.chapters, 1):
-        ch = Chapter(project_id=p.id, number=n, title=c.title, act=c.act, text=c.text, word_count=c.words,
+        ch = Chapter(project_id=p.id, number=n, title=c.title, act=c.act, text=c.text,
+                         origins=span_origins.single(c.text, "unknown", "import"), word_count=c.words,
                      status="drafted" if c.text.strip() else "planned", target_words=max(c.words, 1000))
         session.add(ch)
         session.flush()
-        session.add(ChapterVersion(chapter_id=ch.id, kind="snapshot", text=c.text, word_count=c.words,
+        session.add(ChapterVersion(chapter_id=ch.id, origins=ch.origins, kind="snapshot", text=c.text, word_count=c.words,
                                    note=f"Imported from {file.filename or 'manuscript'}"))
     session.commit()
     session.refresh(p)
@@ -65,11 +69,12 @@ async def import_manuscript(file: UploadFile = File(...), title: str | None = Fo
 
 
 @router.post("/projects/import/start", status_code=202)
-async def start_import(file: UploadFile = File(...), title: str | None = Form(None),
+async def start_import(file: UploadFile = File(...), allow_facts: bool = Form(False), title: str | None = Form(None),
                        author: str | None = Form(None), genre: str | None = Form(None),
+                       destination: Literal["manuscript"] = Form("manuscript"),
                        session: Session = Depends(get_session)):
     """First-run import: creates the book and starts one tracked job that writes the chapters,
-    runs Codex extraction and records memory facts. Poll the run for progress."""
+    runs Codex extraction and optionally records memory facts. Poll the run for progress."""
     book = await _parse(file)
     p = Project(title=(title or "").strip() or book.title, author=(author or "").strip(),
                 genre=(genre or "").strip(), status="importing")
@@ -77,7 +82,7 @@ async def start_import(file: UploadFile = File(...), title: str | None = Form(No
     session.commit()
     session.refresh(p)
     try:
-        run = onboard.start(p.id, book, file.filename or "")
+        run = onboard.start(p.id, book, file.filename or "", allow_facts=allow_facts)
     except Exception:
         onboard.abandon_import(p.id)  # never leave the new book stuck in "importing"
         raise
@@ -86,8 +91,11 @@ async def start_import(file: UploadFile = File(...), title: str | None = Form(No
 
 @router.get("/projects/{project_id}/backup")
 def backup(project_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     p = get_project(session, project_id)
     data = build_backup(session, project_id)
+    retention.record(session, project_id, 'export', {})
+    session.commit()
     slug = re.sub(r"[^A-Za-z0-9]+", "-", p.title).strip("-").lower() or "book"
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{slug}.novelos.zip"'})

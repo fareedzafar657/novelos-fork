@@ -14,7 +14,9 @@ import { EmptyState, Page, PageHeader, SectionLabel, Skeleton } from "@/componen
 import { useToast } from "@/components/ui/toast";
 import { agentKeys, agentsApi, MEMORY_KINDS, type Agent, type Memory, type MemoryKind } from "@/lib/api/agents";
 import { friendlyError } from "@/lib/errors";
+import { AccessPanel, useAccess } from "./access-panel";
 import { AgentGlyph } from "./agent-icon";
+import { StoryReview } from "./story-review";
 
 const KIND_LABEL: Record<MemoryKind, string> = {
   fact: "Facts", decision: "Your decisions", preference: "Your preferences", style: "Style notes",
@@ -23,7 +25,7 @@ const KIND_LABEL: Record<MemoryKind, string> = {
 };
 
 /** Retconned facts: kept, closed at the chapter that replaced them. Read-only history. */
-function SupersededHistory({ rows, byId }: { rows: Memory[]; byId: Map<string, Agent> }) {
+function SupersededHistory({ rows, byId, scoped }: { rows: Memory[]; byId: Map<string, Agent>; scoped: boolean }) {
   if (rows.length === 0) return null;
   return (
     <details className="mt-10 group">
@@ -35,7 +37,7 @@ function SupersededHistory({ rows, byId }: { rows: Memory[]; byId: Map<string, A
           <li key={m.id} className="border-b border-rule py-2 text-[13px] text-muted last:border-0">
             <span className="line-through decoration-rule">{m.content}</span>
             <span className="ml-2">
-              {byId.get(m.agent_id ?? "")?.name ?? "Shared"} · valid ch {m.valid_from_chapter}
+              {scoped ? "Studio record" : byId.get(m.agent_id ?? "")?.name ?? "Shared"} · valid ch {m.valid_from_chapter}
               {m.valid_to_chapter != null && <> to ch {m.valid_to_chapter}</>}
             </span>
           </li>
@@ -46,7 +48,8 @@ function SupersededHistory({ rows, byId }: { rows: Memory[]; byId: Map<string, A
 }
 
 
-function MemoryRow({ m, agent, onPatch, onDelete }: {
+function MemoryRow({ m, agent, onPatch, onDelete, scoped }: {
+  scoped: boolean;
   m: Memory; agent?: Agent; onPatch: (b: Partial<Memory>) => void; onDelete: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -76,7 +79,7 @@ function MemoryRow({ m, agent, onPatch, onDelete }: {
           <p className="text-[14px] leading-relaxed text-ink">{m.content}</p>
         )}
         <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
-          <span>{agent ? agent.name : "Shared"}</span>
+          <span>{scoped ? "Studio record" : agent ? agent.name : "Shared"}</span>
           {m.chapter != null && <span>· Ch {m.chapter}</span>}
           {m.source && <span>· {m.source.split(":")[0]}</span>}
           <span>· recalled {m.recall_count}×</span>
@@ -113,6 +116,8 @@ function MemoryRow({ m, agent, onPatch, onDelete }: {
 export default function MemoryScreen({ projectId }: { projectId: string }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const scope = useAccess(projectId);
+  const scoped = scope.data?.protected !== false;
   const [q, setQ] = useState("");
   const [agentFilter, setAgentFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -126,7 +131,6 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
   const memories = useQuery({
     queryKey: agentKeys.memory(projectId, filters),
     queryFn: () => agentsApi.memory(projectId, filters),
-    placeholderData: (prev) => prev,
   });
   const byId = new Map((agents.data ?? []).map((a) => [a.id, a]));
   const invalidate = () => qc.invalidateQueries({ queryKey: ["p", projectId, "memory"] });
@@ -162,9 +166,14 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
       <PageHeader
         eyebrow="Memory"
         title="What your agents remember"
-        description="Facts, rulings and preferences your agents recall before every run. Shared memories reach the whole cast; the rest belong to one agent. Pin what must never be forgotten."
+        description={scoped ? "Review who can see each record. Pinning a memory does not share it."
+          : "Facts, rulings and preferences your agents recall. Shared records reach the cast. Pin important instructions."}
         actions={<Button onClick={() => setAdding((v) => !v)}><Plus className="h-4 w-4" strokeWidth={1.75} /> Add memory</Button>}
       />
+
+      <AccessPanel key={projectId} id={projectId} agents={agents.data ?? []} />
+
+      {!agentFilter && <StoryReview key={"story-" + projectId} pid={projectId} />}
 
       {adding && (
         <form className="mt-8 grid gap-4 rounded-[16px] bg-sheet p-5 sm:grid-cols-[160px_1fr_160px_100px]"
@@ -176,10 +185,10 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
           <Field label="What to remember">
             <Input value={draft.content} autoFocus placeholder="Iris never swears." onChange={(e) => setDraft({ ...draft, content: e.target.value })} />
           </Field>
-          <Field label="Who">
+          {!scoped && <Field label="Who">
             <Select aria-label="Who" className="w-full" value={draft.agent_id} onChange={(v) => setDraft({ ...draft, agent_id: v })}
               options={[{ value: "", label: "Shared" }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))]} />
-          </Field>
+          </Field>}
           <Field label="Chapter">
             <Input type="number" min={1} value={draft.chapter} onChange={(e) => setDraft({ ...draft, chapter: e.target.value })} />
           </Field>
@@ -196,7 +205,7 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search memories" className="pl-9" />
         </div>
         <Select className="w-44" value={agentFilter} onChange={(v) => setAgentFilter(v)} aria-label="Agent"
-          options={[{ value: "", label: "Every agent" }, { value: "shared", label: "Shared only" }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))]} />
+          options={[{ value: "", label: scoped ? "Owner view" : "Every agent" }, { value: "shared", label: scoped ? "Public context" : "Shared only" }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))]} />
         <Select className="w-44" value={kindFilter} onChange={(v) => setKindFilter(v)} aria-label="Kind"
           options={[{ value: "", label: "Every kind" }, ...MEMORY_KINDS.map((k) => ({ value: k as string, label: KIND_LABEL[k] }))]} />
       </div>
@@ -215,15 +224,15 @@ export default function MemoryScreen({ projectId }: { projectId: string }) {
           <SectionLabel>{KIND_LABEL[kind]} · {xs.length}</SectionLabel>
           <ul>
             {xs.map((m) => (
-              <MemoryRow key={`${m.id}-${m.content}`} m={m} agent={m.agent_id ? byId.get(m.agent_id) : undefined}
+              <MemoryRow scoped={scoped} key={`${m.id}-${m.content}`} m={m} agent={m.agent_id ? byId.get(m.agent_id) : undefined}
                 onPatch={(body) => patch.mutate({ mid: m.id, body })} onDelete={() => remove.mutate(m.id)} />
             ))}
           </ul>
         </section>
       ))}
       </QueryState>
-      <SupersededHistory rows={superseded.data ?? []} byId={byId} />
-      {agents.data && agents.data.length > 0 && (
+      <SupersededHistory scoped={scoped} rows={superseded.data ?? []} byId={byId} />
+      {!scoped && agents.data && agents.data.length > 0 && (
         <p className="mt-10 flex items-center gap-2 text-[12px] text-muted">
           <AgentGlyph role="guardian" size="sm" /> Agents recall up to 12 memories per run, ranked by relevance, importance, recency and chapter.
         </p>

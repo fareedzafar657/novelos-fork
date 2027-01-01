@@ -10,7 +10,14 @@ test("first run: a Markdown manuscript imports into a book with its chapters", a
   // The empty library shows the first-run panel. Any earlier spec would have filled it.
   const start = page.getByRole("region", { name: "Start your book" });
   await expect(start, "the library must be empty for the first-run import").toBeVisible();
-  await start.locator('input[type="file"]').setInputFiles(FIXTURE);
+  let previews = 0;
+  page.on("request", r => { if (r.url().endsWith("/import/preview")) previews++; });
+  const input = start.locator('input[type="file"]');
+  await input.setInputFiles(FIXTURE);
+  await start.getByRole("button", { name: "Cancel selection" }).click();
+  expect(previews).toBe(0);
+  await input.setInputFiles(FIXTURE);
+  await start.getByRole("button", { name: "Preview as manuscript" }).click();
 
   const check = page.getByRole("region", { name: "Check the split" });
   await expect(check).toBeVisible();

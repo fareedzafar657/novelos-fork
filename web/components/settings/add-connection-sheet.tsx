@@ -34,11 +34,11 @@ function Form({
   const save = useMutation({
     mutationFn: () => settingsApi.create({
       provider: provider.id, base_url: provider.fields.includes("base_url") ? baseUrl : "",
-      api_key: apiKey, default_model: model,
+      api_key: apiKey, default_model: provider.operations?.text && !provider.operations.model_override ? "" : model,
     }),
     onSuccess: (saved) => {
       qc.invalidateQueries({ queryKey: ["settings"] });
-      toast(`${provider.label} connected`, "success");
+      toast(`${provider.label} saved`, "success");
       onSaved?.(saved);
       onClose();
     },
@@ -52,6 +52,7 @@ function Form({
         <BrandIcon id={provider.id} size="md" tile />
         <p className="text-[14px] text-body">{provider.description}</p>
       </div>
+      <p className="text-xs text-muted">Saving a connection grants no processing access. Set permissions and spending separately for each book and for studio tests.</p>
       {provider.fields.includes("base_url") && (
         <Field label={provider.labels?.base_url ?? "Base URL"}>
           <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={provider.default_base_url || "https://…/v1"} />
@@ -63,9 +64,9 @@ function Form({
             placeholder={existing?.has_key ? "Leave empty to keep the saved key" : "Paste your key"} />
         </Field>
       )}
-      <Field label={provider.labels?.default_model ?? "Default model"}>
+      {(!provider.operations?.text || provider.operations.model_override) && <Field label={provider.labels?.default_model ?? "Default model"}>
         <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder={provider.default_model || "model id"} />
-      </Field>
+      </Field>}
       <a href={provider.help_url} target="_blank" rel="noreferrer"
         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-gall hover:underline">
         Where do I get this? <ArrowOut size={13} />

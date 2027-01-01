@@ -167,3 +167,18 @@ def test_claude_stream_timeout_kills_and_raises(env):
     with pytest.raises(TimeoutError):
         list(c._stream_claude_cli("s", "u"))
     assert created[0].killed is True
+
+
+@pytest.mark.parametrize("error", [True, False])
+def test_claude_failed_stream_never_accepts_partial_text_as_success(env, error):
+    lines = _claude_lines()[:1]
+    if error:
+        lines.append(json.dumps({"type": "result", "is_error": True, "result": "401 private-prompt"}))
+    env.setattr(llm_client.subprocess, "Popen", lambda *a, **kw: _Proc(lines, returncode=1))
+    client = LLMClient.__new__(LLMClient)
+    client._backend, client.model, client.timeout = "/usr/bin/claude", None, 30
+    stream = client._stream_claude_cli("", "test")
+    assert next(stream) == "Hi."
+    with pytest.raises(llm_client.LLMError, match="Authentication" if error else "request failed") as exc:
+        next(stream)
+    assert "private-prompt" not in str(exc.value)

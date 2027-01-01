@@ -144,7 +144,8 @@ def test_openai_adapter_passes_instructions(monkeypatch):
 # --------------------------------------------------------------- API
 
 @pytest.fixture
-def studio(client, project, monkeypatch):
+def studio(client, project, monkeypatch, permit_stub):
+    permit_stub(project['id'], ('elevenlabs', 'audio', False), ('elevenlabs', 'audio', True))
     monkeypatch.setattr(audio_router, "SYNC", True)
     calls = []
 

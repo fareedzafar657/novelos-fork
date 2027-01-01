@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import sys
+from pathlib import Path
 
 from .meter import Meter
 from .pricing import estimate_cost, load_prices
@@ -61,7 +62,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="", help="model name; comma separate for several runs")
     ap.add_argument("--out", default="eval/results", help="directory for the JSON and Markdown files")
     ap.add_argument("--prices", default=None, help="optional JSON file overriding the price table")
+    ap.add_argument("--workspace-evidence", type=Path, help="Private R1 evidence directory for the workspace suite")
+    ap.add_argument("--require-release", action="store_true", help="Exit 2 unless explicitly approved")
     args = ap.parse_args(argv)
+    if (args.workspace_evidence or args.require_release) and (
+        args.suite != "workspace" or args.provider != "stub" or args.model
+    ):
+        ap.error("For offline release review use --suite workspace --provider stub without a model override.")
 
     suites = resolve_suites(args.suite)
     prices = load_prices(args.prices)
@@ -70,11 +77,21 @@ def main(argv: list[str] | None = None) -> int:
     for model in models:
         provider = make_provider(args.provider, model)
         run = run_all(provider, suites, prices)
+        if args.workspace_evidence:
+            from .suites.workspace import packet
+
+            try:
+                run["suites"]["workspace"].update(packet(args.workspace_evidence))
+            except (ValueError, OSError, KeyError, TypeError, AttributeError):
+                print("Invalid or unavailable workspace evidence. Release withheld.", file=sys.stderr)
+                return 1
         json_path, md_path = write_run(args.out, run)
         print(md_path.read_text(encoding="utf-8"))
         print(f"wrote {json_path}\nwrote {md_path}")
         if any(r.get("error") for r in run["suites"].values()):
             status = 1
+        elif args.require_release and run["suites"]["workspace"]["summary"]["decision"] != "approved":
+            status = 2
     return status
 
 

@@ -10,12 +10,12 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from ..models import Chapter, ChapterVersion
-from ..models.base import now
 from . import book as svc
+from . import span_origins
+from .revisions import claim
 
 # Above this the preview stops, and replacing is refused: nobody can check that many lines.
 MAX_MATCHES = 2000
@@ -42,8 +42,8 @@ class Options:
     keep_capitals: bool = True
 
 
-def digest(text: str) -> str:
-    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+def digest(text: str, revision: int = 0) -> str:
+    return hashlib.sha256((str(revision) + ":" + (text or "")).encode("utf-8")).hexdigest()
 
 
 def pattern(o: Options) -> re.Pattern[str]:
@@ -100,7 +100,7 @@ def find(session: Session, project_id: str, o: Options) -> dict:
             matches.append({"start": m.start(), "before": before, "found": m.group(),
                             "replacement": replacement_for(m.group(), o), "after": after})
         if matches:
-            out.append({"id": ch.id, "number": ch.number, "title": ch.title, "digest": digest(ch.text),
+            out.append({"id": ch.id, "number": ch.number, "title": ch.title, "digest": digest(ch.text, ch.revision),
                         "matches": matches})
         if total > MAX_MATCHES:
             break
@@ -116,10 +116,10 @@ def _apply(rx: re.Pattern[str], text: str, starts: set[int], o: Options) -> str:
 
 def _write(session: Session, ch: Chapter, text: str) -> bool:
     """Write only while the chapter still holds the text we read (an agent or a tab may save meanwhile)."""
-    res = session.execute(update(Chapter).where(col(Chapter.id) == ch.id, col(Chapter.text) == ch.text)
-                          .values(text=text, word_count=svc.word_count(text), doc={}, updated_at=now())
-                          .execution_options(synchronize_session=False))
-    return res.rowcount == 1  # type: ignore[attr-defined]  # an UPDATE returns a CursorResult at runtime
+    if not claim(session, ch, number=ch.number, revision=ch.revision, expected_text=ch.text):
+        return False
+    ch.text, ch.word_count, ch.doc = text, svc.word_count(text), {}
+    return True
 
 
 def replace(session: Session, project_id: str, o: Options, picks: dict[str, tuple[str, set[int]]]) -> dict:
@@ -129,7 +129,7 @@ def replace(session: Session, project_id: str, o: Options, picks: dict[str, tupl
     rx = pattern(o)
     chapters = {c.id: c for c in _chapters(session, project_id)}
     stale = [chapters[cid].number if cid in chapters else 0 for cid, (seen, _starts) in picks.items()
-             if cid not in chapters or digest(chapters[cid].text) != seen]
+             if cid not in chapters or digest(chapters[cid].text, chapters[cid].revision) != seen]
     if stale:
         raise Changed(sorted(n for n in stale if n))
     changes: list[dict] = []
@@ -144,7 +144,15 @@ def replace(session: Session, project_id: str, o: Options, picks: dict[str, tupl
             continue
         v = svc.snapshot(session, ch, note=SNAPSHOT_NOTE)
         session.flush()
-        changes.append({"chapter_id": cid, "number": ch.number, "version_id": v.id, "digest": digest(text)})
+        changes.append({"chapter_id": cid, "number": ch.number, "version_id": v.id, "digest": digest(text, ch.revision + 1)})
+        rows = span_origins.spans(ch.text, ch.origins)
+        for match in reversed(list(rx.finditer(ch.text))):
+            if match.start() in starts:
+                replacement = replacement_for(match.group(), o)
+                if replacement != match.group():
+                    rows = span_origins.splice(rows, match.start(), match.end(), len(replacement),
+                                               span_origins.label("human", "find-replace"))
+        ch.origins = {"spans": rows}
         if not _write(session, ch, text):
             number = ch.number
             session.rollback()
@@ -164,7 +172,7 @@ def undo(session: Session, project_id: str, changes: list[tuple[str, str]]) -> l
         ch = session.get(Chapter, v.chapter_id) if v else None
         if v is None or ch is None or ch.project_id != project_id or v.note != SNAPSHOT_NOTE:
             raise LookupError("Version not found")
-        if digest(ch.text) != after:
+        if digest(ch.text, ch.revision) != after:
             stale.append(ch.number)
         pairs.append((ch, v))
     if stale:
@@ -175,5 +183,7 @@ def undo(session: Session, project_id: str, changes: list[tuple[str, str]]) -> l
             number = ch.number
             session.rollback()
             raise Changed([number])
+        ch.doc = v.doc
+        ch.origins = v.origins
     session.commit()
     return numbers

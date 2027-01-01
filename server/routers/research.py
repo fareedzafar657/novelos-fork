@@ -12,6 +12,7 @@ from ..models import CodexEntry, Memory, ResearchSource, ResearchTask
 from ..models.base import now
 from ..research import browser, swarm
 from ..research import search as search_mod
+from ..services import access
 from .projects import get_project
 
 router = APIRouter(tags=["research"])
@@ -92,6 +93,11 @@ def _detail(session: Session, t: ResearchTask) -> TaskDetail:
 
 
 def _clear(session: Session, t: ResearchTask) -> None:
+    from ..services.story_evidence import records
+
+    for row in records(session, t.project_id):
+        if row.data["source"] == f"research:{t.id}" and not row.memory_id:
+            session.delete(row)
     for s in session.exec(select(ResearchSource).where(ResearchSource.task_id == t.id)).all():
         session.delete(s)
     for m in session.exec(select(Memory).where(Memory.source == f"research:{t.id}")).all():
@@ -117,6 +123,7 @@ def list_tasks(project_id: str, session: Session = Depends(get_session)):
 
 @router.post("/projects/{project_id}/research", response_model=TaskDetail, status_code=201)
 def create_task(project_id: str, body: ResearchIn, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     get_project(session, project_id)
     task = swarm.create(session, project_id, body.question, body.chapter)
     swarm.submit(project_id, task.id, body.chapter)
@@ -177,6 +184,7 @@ def cancel_task(project_id: str, task_id: str, session: Session = Depends(get_se
 
 @router.post("/projects/{project_id}/research/{task_id}/retry", response_model=TaskDetail)
 def retry_task(project_id: str, task_id: str, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     t = _get_task(session, project_id, task_id)
     if t.status in ("queued", "browsing", "synthesizing"):
         raise HTTPException(409, "Task is still running")

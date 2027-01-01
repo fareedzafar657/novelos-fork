@@ -53,7 +53,18 @@ def test_classes_agree_with_restore_order():
     project_or_instance = {t for t, c in backup.TABLE_CLASSES.items() if c in (backup.PROJECT, backup.INSTANCE)}
     assert in_order - {"project"} == project_or_instance - {"project"}
     assert not {t for t, c in backup.TABLE_CLASSES.items() if c == backup.EPHEMERAL} & in_order
-    assert set(backup.TABLE_CLASSES.values()) <= {backup.PROJECT, backup.INSTANCE, backup.EPHEMERAL}
+    local = {t for t, c in backup.TABLE_CLASSES.items() if c == backup.LOCAL}
+    assert local == {
+        "projectaccess", "disclosure", "dispatchconfig", "dispatchattempt", "retentionrecord",
+        "findingreview", "indexgeneration", "indexvector",
+        "storyrecord", "storypolicy",
+        "bookreview", "evidenceclaim", "evidencemanifest", "reviewpolicy",
+        "languageprofile", "translation",
+        "manuscriptreview", "voicelayer", "mergegroup", "storybranch", "worldtimeline", "directorplan", "readingshelf", "visualreview", "sourceasset", "sourcepreview", "sourcereceipt",
+        "universe", "universerelease", "universemembership", "universesnapshot", "universeruleset",
+    }
+    assert not local & in_order
+    assert set(backup.TABLE_CLASSES.values()) <= {backup.PROJECT, backup.INSTANCE, backup.EPHEMERAL, backup.LOCAL}
 
 
 def test_only_derived_tables_are_ephemeral():

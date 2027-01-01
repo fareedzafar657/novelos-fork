@@ -9,7 +9,7 @@ from __future__ import annotations
 import secrets
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
@@ -22,6 +22,7 @@ from ..db import get_session
 from ..models import Chapter, Project
 from ..models.base import now
 from ..models.beta_extra import BetaComment, BetaProgress, BetaReader, BetaRound
+from ..services import access
 
 router = APIRouter(tags=["beta"])
 P = "/projects/{project_id}/beta"
@@ -269,6 +270,7 @@ def comment_to_memory(project_id: str, cid: str, body: ToMemoryIn | None = None,
 
 @router.post(P + "/summarize", status_code=202)
 def summarize(project_id: str, round_id: str | None = None, session: Session = Depends(get_session)):
+    access.legacy_only(session, project_id)
     _project(session, project_id)
     if round_id:
         _round(session, project_id, round_id)
@@ -325,16 +327,54 @@ def _reader(session: Session, token: str) -> tuple[BetaReader, BetaRound]:
     return x, r
 
 
+def _reviewed_chapters(session: Session, r: BetaRound) -> list[Chapter] | None:
+    p = access.policy(session, r.project_id)
+    if not p:
+        return None
+    access.lock(session, p, p.revision)
+    chapters = session.exec(select(Chapter).where(Chapter.project_id == r.project_id,
+                            col(Chapter.number).in_(r.chapters)).order_by(col(Chapter.number))).all()
+    approved = []
+    for ch in chapters:
+        if ch.id not in p.scenes:
+            continue
+        scene = access.scene_for(p, ch)
+        scope = access.Scope(p, "beta", frozenset({"reader"}), scene.time, scene.position)
+        if scope.permits("chapter", ch):
+            approved.append(ch)
+    if not approved:
+        raise HTTPException(404, "This link isn't valid")
+    return approved
+
+
 def _touch(session: Session, x: BetaReader) -> None:
     x.last_seen_at = now()
     session.add(x)
 
 
 @router.get("/read/{token}")
-def read_view(token: str, session: Session = Depends(get_session)):
+def read_view(token: str, response: Response, session: Session = Depends(get_session)):
     x, r = _reader(session, token)
     if not ratelimit.allow(f"view:{token}", ratelimit.VIEWS_PER_HOUR):
         raise HTTPException(429, "Too many page loads. Try again in a little while.")
+    approved = _reviewed_chapters(session, r)
+    if approved is not None:
+        response.headers["Cache-Control"] = "no-store"
+        # Older progress, comments and metadata may quote withdrawn material.
+        result = {
+            "book": {"title": "Reading copy", "author": ""},
+            "round": {"name": "Private round", "closes_at": _iso(r.closes_at)},
+            "reader": {"name": x.name, "furthest_chapter": 0, "finished": False},
+            "chapters": [{"number": c.number, "title": c.title, "text": c.text} for c in approved],
+            "comments": [], "progress": [],
+        }
+        policy = access.policy(session, r.project_id)
+        if policy is None:
+            raise HTTPException(409, access.REVOKED)
+        access.record(session, policy, "beta", "reader:" + x.id, ["chapter:" + c.id for c in approved])
+        _touch(session, x)
+        session.commit()
+        return result
     p = session.get(Project, r.project_id)
     chs = session.exec(select(Chapter).where(col(Chapter.project_id) == r.project_id, col(Chapter.number).in_(r.chapters))
                        .order_by(col(Chapter.number))).all()
@@ -357,7 +397,8 @@ def read_view(token: str, session: Session = Depends(get_session)):
 @router.post("/read/{token}/comments", status_code=201)
 def read_comment(token: str, body: CommentIn, session: Session = Depends(get_session)):
     x, r = _reader(session, token)
-    if body.chapter not in r.chapters:
+    approved = _reviewed_chapters(session, r)
+    if body.chapter not in (r.chapters if approved is None else [c.number for c in approved]):
         raise HTTPException(400, "That chapter isn't part of this round")
     if body.reaction not in REACTIONS:
         raise HTTPException(400, "Unknown reaction")
@@ -381,7 +422,8 @@ def read_progress(token: str, body: ProgressIn, session: Session = Depends(get_s
     x, r = _reader(session, token)
     if not ratelimit.allow(f"progress:{token}", ratelimit.PROGRESS_PER_HOUR):
         raise HTTPException(429, "Too many progress updates. Try again in a little while.")
-    if body.chapter not in r.chapters:
+    approved = _reviewed_chapters(session, r)
+    if body.chapter not in (r.chapters if approved is None else [c.number for c in approved]):
         raise HTTPException(400, "That chapter isn't part of this round")
     g = session.exec(select(BetaProgress).where(BetaProgress.reader_id == x.id,
                                                 BetaProgress.chapter == body.chapter)).first()
@@ -393,8 +435,10 @@ def read_progress(token: str, body: ProgressIn, session: Session = Depends(get_s
     session.add(g)
     if body.percent > 0:
         x.furthest_chapter = max(x.furthest_chapter, body.chapter)
-    if body.chapter == max(r.chapters) and g.percent >= ins.FINISHED_AT:
+    last_visible = max(r.chapters) if approved is None else max(c.number for c in approved)
+    if body.chapter == last_visible and g.percent >= ins.FINISHED_AT:
         x.finished = True
     _touch(session, x)
     session.commit()
-    return {"chapter": g.chapter, "percent": g.percent, "seconds_read": g.seconds_read, "finished": x.finished}
+    finished = x.finished if approved is None else body.chapter == last_visible and g.percent >= ins.FINISHED_AT
+    return {"chapter": g.chapter, "percent": g.percent, "seconds_read": g.seconds_read, "finished": finished}

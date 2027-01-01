@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import time
 import urllib.request
 from typing import Any
@@ -18,15 +17,17 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
-from core import model_catalog
-from core.llm_client import OPENAI_COMPAT_ALIASES, ollama_local_base
+from core import llm_fake, model_catalog
+from core.llm_client import OPENAI_COMPAT_ALIASES, cli_login_status, find_cli, ollama_local_base
 
 from .. import keystore, llm
+from ..agents.context import DEFAULT_TASK
 from ..db import get_session
 from ..models import Connection
 from ..models.base import now
 from ..models.settings_extra import RoleDefault
 from ..providers_guard import check_provider
+from ..services import provider_capabilities as caps
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -248,7 +249,7 @@ _BY_ID = {p["id"]: p for p in PROVIDERS}
 
 @router.get("/providers")
 def providers() -> list[dict]:
-    return PROVIDERS
+    return [{**p, "operations": caps.describe(p["id"])} for p in PROVIDERS]
 
 
 # --------------------------------------------------------------- desktop memory-only keys
@@ -277,6 +278,7 @@ def put_session_keys(body: SessionKeysIn) -> dict:
         raise HTTPException(422, "Too many keys.")
     try:
         keystore.store.replace(body.keys)
+        _last_test.clear()
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     return {"providers": keystore.store.providers()}
@@ -302,7 +304,19 @@ class ConnectionPatch(BaseModel):
 
 def out(c: Connection) -> dict:
     key = keystore.resolve_key(c.provider, c.api_key)
+    last = _last_test.get(c.provider, {})
+    if last.get("id") != c.id:
+        last = {}
     return {
+        "operations": caps.describe(c.provider),
+        "diagnostics": {
+            "detection": ("installed" if _has_cli(c.provider) else "missing") if c.provider in caps.CLI else "n/a",
+            "credential": keystore.credential_source(c.provider, c.api_key),
+            "login": "unchecked" if c.provider in caps.CLI else "n/a",
+            "model": last.get("model_status", "configured" if c.default_model else "provider_default"),
+            "request": last.get("request", "untested"),
+            "tested_model": last.get("tested_model", ""),
+        },
         "id": c.id, "provider": c.provider, "label": c.label or _BY_ID.get(c.provider, {}).get("label", c.provider),
         "base_url": c.base_url, "default_model": c.default_model, "is_default": c.is_default,
         "has_key": bool(key), "key_last4": key[-4:] if len(key) >= 8 else "",
@@ -329,19 +343,17 @@ def _probe_local_ollama(base: str) -> bool:
 
 
 def _has_claude_cli() -> bool:
-    return shutil.which("claude") is not None
+    return find_cli("claude") is not None
 
 
-# CLI-login providers offered in the UI only when their binary is on PATH.
-CLI_OFFER_BINARIES = {"codex_cli": "codex", "cursor_cli": "cursor-agent", "gemini_cli": "gemini",
-                      "copilot_cli": "copilot", "opencode_cli": "opencode", "qwen_cli": "qwen",
-                      "kimi_cli": "kimi", "amp_cli": "amp"}
+# Offer CLI logins when the runtime can locate their binary.
+CLI_OFFER_BINARIES = {pid: exe for pid, exe in caps.CLI.items() if pid != "claude_cli"}
 
 
 def _has_cli(provider: str) -> bool:
     if provider == "claude_cli":
         return _has_claude_cli()
-    return shutil.which(CLI_OFFER_BINARIES[provider]) is not None
+    return find_cli(CLI_OFFER_BINARIES[provider]) is not None
 
 
 def ensure_detected(session: Session) -> list[dict]:
@@ -412,7 +424,7 @@ def _env_model() -> bool:
     if forced():
         return True
     try:
-        return LLMClient._resolve_provider() != "claude_cli"
+        return LLMClient._resolve_provider() not in {"claude_cli", "codex_cli"} or bool(os.getenv("NOVEL_OS_LLM_PROVIDER"))
     except Exception:
         return False
 
@@ -443,6 +455,7 @@ def create_connection(body: ConnectionIn, session: Session = Depends(get_session
 @router.patch("/connections/{cid}")
 def update_connection(cid: str, body: ConnectionPatch, session: Session = Depends(get_session)) -> dict:
     c = _get(session, cid)
+    _last_test.pop(c.provider, None)
     if body.label is not None:
         c.label = body.label.strip()
     if body.base_url is not None:
@@ -460,6 +473,7 @@ def update_connection(cid: str, body: ConnectionPatch, session: Session = Depend
 @router.delete("/connections/{cid}", status_code=204)
 def delete_connection(cid: str, session: Session = Depends(get_session)):
     c = _get(session, cid)
+    _last_test.pop(c.provider, None)
     was_default = c.is_default
     keystore.store.delete(c.provider)
     session.delete(c)
@@ -487,15 +501,12 @@ def set_default(cid: str, session: Session = Depends(get_session)) -> dict:
 
 
 def _friendly(e: Exception) -> str:
-    msg = str(e) or e.__class__.__name__
-    low = msg.lower()
-    if "401" in low or "unauthorized" in low or "invalid api key" in low or "authentication" in low:
-        return "The key was refused. Check it and try again."
-    if "connection" in low or "refused" in low or "timed out" in low:
-        return "Couldn't reach the server. Is it running, and is the URL right?"
-    if "404" in low or "not found" in low:
-        return "The server answered but doesn't know that model."
-    return msg[:240]
+    return caps.diagnostic(e)[1]
+
+
+@router.post("/connections/{cid}/login-status")
+def login_status(cid: str, session: Session = Depends(get_session)) -> dict:
+    return {"login": cli_login_status(_get(session, cid).provider)}
 
 
 # Outcome of the last Test action per connection provider, for the offline notice. Only real
@@ -520,21 +531,30 @@ def reachability() -> dict:
 @router.post("/connections/{cid}/test")
 def test_connection(cid: str, session: Session = Depends(get_session)) -> dict:
     c = _get(session, cid)
+    if c.provider not in caps.TEXT:
+        raise HTTPException(422, "Text testing is unsupported for this connection.")
     route = llm.route_for_connection(c)
+    simulated = llm_fake.forced()
     t0 = time.perf_counter()
     try:
         client = llm.client_for(route, max_tokens=40)
-        text = client.complete(system="You are a terse assistant.",
-                               user="Say hello to a novelist in one short sentence.")
+        text = llm.request_text(client, route, "You are a terse assistant.",
+                                "Say hello to a novelist in one short sentence.", "test")
+        if not text.strip():
+            raise llm.LLMError("Empty response")
     except Exception as e:
-        friendly = _friendly(e)
-        _last_test[c.provider] = {"ok": False, "unreachable": friendly.startswith("Couldn't reach")}
+        code, friendly = caps.diagnostic(e)
+        if not simulated:
+            _last_test[c.provider] = {"id": c.id, "ok": False, "unreachable": code == "unreachable",
+                                      "request": code, "model_status": "rejected" if code == "model_rejected" else "unchecked"}
         return {"ok": False, "latency_ms": int((time.perf_counter() - t0) * 1000), "error": friendly,
-                "model": route.model}
-    _last_test[c.provider] = {"ok": True, "unreachable": False}
+                "model": route.model, "status": code, "simulated": simulated}
+    if not simulated:
+        _last_test[c.provider] = {"id": c.id, "ok": True, "unreachable": False, "request": "passed",
+                                  "tested_model": client.model, "model_status": "accepted" if client.model else "provider_default"}
     secs = max(time.perf_counter() - t0, 1e-3)
     words = text.strip().split()
-    return {"ok": True, "latency_ms": int(secs * 1000), "model": client.model,
+    return {"ok": True, "simulated": simulated, "status": "passed", "latency_ms": int(secs * 1000), "model": client.model,
             "sample": " ".join(words[:12]), "tokens_per_s": round(max(len(text) / 4, 1) / secs, 1),
             "error": None}
 
@@ -544,16 +564,18 @@ def connection_models(cid: str, session: Session = Depends(get_session)) -> dict
     c = _get(session, cid)
     if c.provider == "claude_cli":
         models = [{"id": m} for m in ("sonnet", "opus", "haiku")]
-        return {"ok": True, "provider": c.provider, "endpoint": "", "models": models, "error": None,
+        return {"ok": True, "source": "presets", "provider": c.provider, "endpoint": "", "models": models, "error": None,
                 "default_model": c.default_model}
     try:
+        if c.provider not in caps.LISTABLE:
+            return {"ok": False, "source": "unsupported", "provider": c.provider, "endpoint": "", "models": [],
+                    "error": "Model discovery is unsupported on this route.", "default_model": c.default_model}
         base = model_catalog.check_base_url(c.base_url) or None
     except ValueError as e:  # a stored URL from before the rule: never send the key there
         return {"ok": False, "provider": c.provider, "endpoint": "", "models": [], "error": str(e),
                 "default_model": c.default_model}
-    if c.provider == "anthropic" or c.provider == "gemini":
-        base = None
     res = model_catalog.list_models(c.provider, base_url=base, api_key=keystore.resolve_key(c.provider, c.api_key) or None)
+    res["source"] = "discovery" if res["ok"] else "failed"
     res["default_model"] = c.default_model
     return res
 
@@ -584,6 +606,11 @@ def put_roles(body: list[RoleIn], session: Session = Depends(get_session)) -> li
         if item.role not in ROLES:
             raise HTTPException(422, f"Unknown role '{item.role}'")
         provider = check_provider(item.provider)
+        if provider:
+            try:
+                caps.validate(provider, item.model.strip())
+            except llm.LLMError as exc:
+                raise HTTPException(422, str(exc)) from exc
         rd = session.exec(select(RoleDefault).where(RoleDefault.role == item.role)).first() \
             or RoleDefault(role=item.role)
         rd.provider = provider
@@ -593,6 +620,45 @@ def put_roles(body: list[RoleIn], session: Session = Depends(get_session)) -> li
         session.add(rd)
     session.commit()
     return get_roles(session)
+
+
+class TaskRoute(BaseModel):
+    task: str
+    provider: str = ""
+    model: str = ""
+
+
+@router.get("/tasks")
+def task_routes(session: Session = Depends(get_session)) -> list[dict]:
+    rows = {r.role: r for r in session.exec(select(RoleDefault)).all()}
+    routes = []
+    for task in caps.TASKS:
+        row = rows.get(caps.TASK_PREFIX + task)
+        routes.append({"task": task, "provider": row.provider if row else "", "model": row.model if row else ""})
+    return routes
+
+
+@router.put("/tasks")
+def set_task_route(body: TaskRoute, session: Session = Depends(get_session)) -> list[dict]:
+    if body.task not in caps.TASKS:
+        raise HTTPException(422, "Unknown text task.")
+    key = caps.TASK_PREFIX + body.task
+    row = session.exec(select(RoleDefault).where(RoleDefault.role == key)).first()
+    if body.provider:
+        c = session.exec(select(Connection).where(Connection.provider == body.provider)).first()
+        if not c:
+            raise HTTPException(422, "Choose a saved text connection.")
+        try:
+            caps.validate(c.provider, body.model.strip() or c.default_model)
+        except llm.LLMError as e:
+            raise HTTPException(422, str(e)) from e
+        row = row or RoleDefault(role=key)
+        row.provider, row.model, row.updated_at = c.provider, body.model.strip(), now()
+        session.add(row)
+    elif row:
+        session.delete(row)
+    session.commit()
+    return task_routes(session)
 
 
 # --------------------------------------------------------------- playground (SSE)
@@ -625,13 +691,18 @@ def playground(body: PlaygroundIn, session: Session = Depends(get_session)) -> S
     route: llm.Route | None
     if body.provider:
         check_provider(body.provider)
+        if body.provider in IMAGE_ONLY:
+            raise HTTPException(422, "Choose a text connection.")
     if body.connection_id:
         route = llm.route_for_connection(_get(session, body.connection_id), body.model, "playground")
     elif body.provider:
         c = session.exec(select(Connection).where(Connection.provider == body.provider)).first()
         route = llm.route_for_connection(c, body.model, "playground") if c else llm.Route(body.provider, body.model)
     else:
-        route = llm.resolve(session, role=body.role)
+        try:
+            route = llm.resolve(session, role=body.role, task=DEFAULT_TASK.get(body.role or ""))
+        except llm.LLMError as exc:
+            raise HTTPException(422, str(exc)) from exc
     prompt = body.prompt.strip() or SAMPLES.get(body.role or "", SAMPLES["scribe"])
     system = f"You are the {body.role or 'scribe'} in a novel-writing studio. Be brief."
     max_tokens = min(max(body.max_tokens, 16), 1200)

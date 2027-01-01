@@ -26,7 +26,10 @@ from . import auth
 from .db import engine, init_db
 from .models import Chapter, ChapterVersion, CodexEntry, Memory, PlotThread, Project
 from .models.base import now
+from .services import access, span_origins, story_evidence
+from .services.book import snapshot
 from .services.continuity import continuity_findings
+from .services.revisions import WriteGuard, guard, receipt
 
 INSTRUCTIONS = """\
 Novel OS holds the canon for the author's books: story bible, chapters, Codex (characters,
@@ -99,7 +102,7 @@ class HttpAccessGuard:
 
 def _project(s: Session, project_id: str) -> Project:
     p = s.get(Project, project_id)
-    if not p:
+    if not p or access.policy(s, project_id):
         raise ValueError(f"No project with id '{project_id}'. Call list_projects first.")
     return p
 
@@ -116,7 +119,8 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
                                 .group_by(Chapter.project_id)).all())
             return [{"id": p.id, "title": p.title, "genre": p.genre, "status": p.status,
                      "word_count": int(words.get(p.id, 0))}
-                    for p in s.exec(select(Project).order_by(col(Project.updated_at).desc())).all()]
+                    for p in s.exec(select(Project).order_by(col(Project.updated_at).desc())).all()
+                    if not access.policy(s, p.id)]
 
     @mcp.tool()
     def get_book(project_id: str) -> dict[str, Any]:
@@ -140,23 +144,40 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
     def get_chapter(project_id: str, number: int) -> dict[str, Any]:
         """Read one chapter, including its full text, synopsis and beats."""
         with Session(engine()) as s:
+            _project(s, project_id)
             c = s.exec(select(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)).first()
             if not c:
                 raise ValueError(f"Chapter {number} doesn't exist yet.")
-            return {"number": c.number, "title": c.title, "status": c.status, "pov": c.pov,
+            return {"chapter_id": c.id, "revision": c.revision, "number": c.number, "title": c.title,
+                    "status": c.status, "pov": c.pov,
                     "synopsis": c.synopsis, "beats": c.beats, "text": c.text, "word_count": c.word_count}
 
     @mcp.tool()
     def write_chapter(project_id: str, number: int, text: str, title: str | None = None,
-                      note: str = "") -> dict[str, Any]:
-        """Save a chapter's prose (Markdown). Creates the chapter if needed and keeps a draft version."""
+                      note: str = "", chapter_id: str | None = None, expected_revision: int | None = None,
+                      operation_id: str | None = None) -> dict[str, Any]:
+        """Create a chapter or update Markdown using chapter_id and revision from get_chapter.
+        Use the same operation_id when retrying an update.
+        """
         with Session(engine()) as s:
             p = _project(s, project_id)
             c = s.exec(select(Chapter).where(Chapter.project_id == p.id, Chapter.number == number)).first()
             if not c:
+                if chapter_id is not None or expected_revision is not None:
+                    raise ValueError("Chapter moved or deleted.")
                 c = Chapter(project_id=p.id, number=number, title=title or f"Chapter {number}")
+            else:
+                if not chapter_id or expected_revision is None:
+                    raise ValueError("Read get_chapter first and supply chapter_id and expected_revision.")
+                request = WriteGuard(chapter_id=chapter_id, expected_revision=expected_revision, operation_id=operation_id)
+                action = receipt("mcp", "write", {"title": title, "text": text, "note": note})
+                if not guard(s, c, request, action):
+                    return {"ok": True, "chapter_id": c.id, "revision": c.revision, "number": c.number,
+                            "title": c.title, "word_count": c.word_count}
+                snapshot(s, c, note="Before MCP write")
             if title:
                 c.title = title
+            c.origins = span_origins.single(text, "ai-generated", "mcp")
             c.text = text
             c.word_count = _words(text)
             if c.status == "planned":
@@ -166,15 +187,19 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
             s.add(c)
             s.add(p)
             s.flush()
-            s.add(ChapterVersion(chapter_id=c.id, kind="draft", text=text, word_count=c.word_count,
+            s.add(ChapterVersion(chapter_id=c.id, origins=c.origins, kind="draft", text=text, word_count=c.word_count,
                                  produced_by="mcp", note=note))
+            c.doc = {}
+            result = {"ok": True, "chapter_id": c.id, "revision": c.revision, "number": c.number,
+                      "title": c.title, "word_count": c.word_count}
             s.commit()
-            return {"ok": True, "number": c.number, "title": c.title, "word_count": c.word_count}
+            return result
 
     @mcp.tool()
     def search_codex(project_id: str, query: str = "", kind: str | None = None) -> list[dict[str, Any]]:
         """Find Codex entries (characters, locations, items, lore...) by name, alias or summary."""
         with Session(engine()) as s:
+            _project(s, project_id)
             stmt = select(CodexEntry).where(CodexEntry.project_id == project_id)
             if kind:
                 stmt = stmt.where(CodexEntry.kind == kind)
@@ -203,7 +228,19 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
         """Keyword search over the book's shared memory (facts, decisions, preferences)."""
         terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 2]
         with Session(engine()) as s:
-            stmt = select(Memory).where(Memory.project_id == project_id)
+            p = access.policy(s, project_id)
+            if p:
+                access.lock(s, p, p.revision)
+                scope = access.Scope(p, "mcp", frozenset({"mcp"}), 0, 0)
+                eligible = access.memories(s, scope)
+                ranked = sorted(eligible, key=lambda m: sum(m.content.lower().count(t) for t in terms), reverse=True)
+                picked = [m for m in ranked if not terms or any(t in m.content.lower() for t in terms)][:max(1, min(limit, 50))]
+                result = [{"kind": m.kind, "content": m.content} for m in picked]
+                access.record(s, p, "mcp", "mcp", ["memory:" + m.id for m in picked])
+                s.commit()
+                return result
+            stmt = select(Memory).where(Memory.project_id == project_id,
+                                        col(Memory.id).not_in(story_evidence.unavailable(s, project_id)))
             if terms:
                 stmt = stmt.where(or_(*[col(Memory.content).icontains(t) for t in terms]))
             rows = s.exec(stmt).all()
@@ -215,14 +252,15 @@ def build_server(host: str = "127.0.0.1", port: int = 8765) -> FastMCP:
     @mcp.tool()
     def remember(project_id: str, content: str, kind: str = "fact", chapter: int | None = None,
                  importance: float = 0.6) -> dict[str, Any]:
-        """Record a new fact or decision in shared memory so every agent can recall it."""
+        """Propose a story observation for local author review."""
         with Session(engine()) as s:
             _project(s, project_id)
-            m = Memory(project_id=project_id, agent_id=None, kind=kind, content=content, chapter=chapter,
-                       source="mcp", importance=importance)
-            s.add(m)
+            data = story_evidence.Candidate(content=content, time=chapter or 0, category="idea",
+                                            conclusion="unknown", explanation="External suggestion · " + kind)
+            row = story_evidence.stage(s, project_id, data.model_dump(), "mcp", [], source="mcp",
+                                       importance=min(1, max(0, importance)), approved=False)
             s.commit()
-            return {"ok": True, "id": m.id}
+            return {"ok": True, "id": row.id, "status": "pending"}
 
     @mcp.tool()
     def run_continuity(project_id: str, chapter: int | None = None) -> dict[str, Any]:

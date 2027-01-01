@@ -143,7 +143,7 @@ def generate(provider: str, prompt: str, *, aspect: str = "2:3", model: str = ""
 def _google(prompt: str, aspect: str, model: str, key: str) -> bytes:
     from google import genai  # type: ignore
 
-    client = genai.Client(api_key=key)
+    client = genai.Client(api_key=key, http_options={"retry_options": {"attempts": 1}})
     if hasattr(client, "interactions"):  # current SDKs: Interactions API
         out = client.interactions.create(
             model=model, input=prompt,
@@ -152,6 +152,7 @@ def _google(prompt: str, aspect: str, model: str, key: str) -> bytes:
         data = getattr(getattr(out, "output_image", None), "data", None)
         if data:
             return base64.b64decode(data) if isinstance(data, str) else data
+        raise ImageGenError("No image returned. Review usage before retrying.")
     # Older SDKs: generate_content with image output.
     from google.genai import types  # type: ignore
 
@@ -171,7 +172,7 @@ def _google(prompt: str, aspect: str, model: str, key: str) -> bytes:
 def _openai(prompt: str, aspect: str, model: str, key: str, base_url: str) -> bytes:
     from openai import OpenAI  # type: ignore
 
-    client = OpenAI(api_key=key, base_url=base_url or None)
+    client = OpenAI(api_key=key, base_url=base_url or None, max_retries=0)
     resp = client.images.generate(model=model, prompt=prompt, size=OPENAI_SIZES[aspect], n=1)
     if not resp.data:
         raise ImageGenError("OpenAI returned no image.")

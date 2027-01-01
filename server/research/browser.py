@@ -130,14 +130,14 @@ class _Extractor(HTMLParser):
             self.buf.append(data)
 
 
-def extract(html: str, url: str = "") -> Page:
+def extract(html: str, url: str = "", *, max_chars: int = MAX_CHARS) -> Page:
     """Strip chrome (nav, scripts, styles), keep headings and paragraphs, cap the text."""
     p = _Extractor(url)
     with contextlib.suppress(Exception):  # best effort: keep whatever was parsed
         p.feed(html)
         p.close()
     p._flush()
-    text = "\n\n".join(p.blocks)[:MAX_CHARS]
+    text = "\n\n".join(p.blocks)[:max_chars]
     links = [u for u in dict.fromkeys(p.links) if u.startswith("http")]
     return Page(url=url, title=" ".join(p.title.split()), text=text, links=links[:200])
 
@@ -316,6 +316,27 @@ def _playwright_available() -> bool:
 
 def backend_name() -> str:
     return "playwright" if _playwright_available() else "http"
+
+
+def wiki_revision(url: str) -> bytes:
+    """Static capture only. Check robots afresh and never follow a redirect."""
+    u = urlparse(url)
+    check_url(url)
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    with _domain_lock(u.netloc.lower()):
+        rules = _get_once(f"{u.scheme}://{u.netloc}/robots.txt", headers)
+        if rules.status == 200 and not rules.truncated:
+            policy = RobotFileParser()
+            policy.parse(rules.body.decode("utf-8", errors="replace").splitlines())
+            if not policy.can_fetch(USER_AGENT, url):
+                raise RobotsDisallowed("Disallowed page")
+        elif rules.status not in (404, 410):
+            raise RobotsDisallowed("Unable to verify access")
+        response = _get_once(url, headers)
+        if (response.status != 200 or response.truncated
+                or response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/html"):
+            raise FetchError("Expected one complete HTML revision.")
+        return response.body
 
 
 def _fetch_http(url: str) -> Page:

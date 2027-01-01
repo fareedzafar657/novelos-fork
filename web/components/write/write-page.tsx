@@ -7,8 +7,9 @@ import { Bot, Check, ListTree, Loader2, Plus, Sparkles, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Chevron } from "@/components/ui/arrows";
+import type { Options } from "./mode-switcher";
 import ChapterAgentPanel from "@/components/agents/chapter-panel";
 import { fmt, StatusDot } from "@/components/manuscript/bits";
 import { Binder } from "@/components/manuscript/binder";
@@ -23,7 +24,8 @@ import { QueryError } from "@/components/ui/query-state";
 import { Skeleton } from "@/components/ui/page";
 import { tabPanelProps, Tabs, type TabItem } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
-import { ApiError, projectsApi, qk, sendKeepalive, type Project } from "@/lib/api";
+import { ApiError, projectsApi, qk, type Project } from "@/lib/api";
+import { ChapterSave, type SaveView } from "@/lib/chapter-save";
 import { friendlyError } from "@/lib/errors";
 import { useRouteParams } from "@/lib/route-params";
 import { agentsApi, type Run } from "@/lib/api/agents";
@@ -40,16 +42,15 @@ const MODES: TabItem<Mode>[] = [
   { id: "write", label: "write" },
   { id: "revise", label: "revise" },
 ];
-type SaveState = "idle" | "pending" | "saving" | "saved" | "error";
+type SaveState = SaveView["state"];
 
-const MAX_RETRIES = 6;
 const countWords =(t: string) => (t.match(/[\p{L}\p{N}_][\p{L}\p{N}_'’-]*/gu) ?? []).length;
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
 export default function WritePage({ params }: { params: Promise<{ id: string; n: string }> }) {
   const { id, n } = useRouteParams("/p/[id]/write/[n]", params);
-  return <Suspense><WriteScreen key={n} id={id} n={Number(n)} /></Suspense>;
+  return <Suspense><WriteScreen key={id + ":" + n} id={id} n={Number(n)} /></Suspense>;
 }
 
 function WriteScreen({ id, n }: { id: string; n: number }) {
@@ -57,6 +58,8 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
   const search = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
+  const [options, change] = useState<Options>({ mode: "manual" });
+  const locked = !!options.protected;
   const [mode, setMode] = useState<Mode>(() => (["plan", "write", "revise"].includes(search.get("mode") ?? "") ? search.get("mode") as Mode : "write"));
   const [binderOpen, setBinderOpen] = useState(true);
   // Below the inline breakpoints, binder / suggestions / agents open as drawers.
@@ -79,81 +82,25 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
     },
   });
 
-  // ---- saving (debounced 800ms) ------------------------------------------------
-  const pending = useRef<ChapterPatch>({});
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [save, setSave] = useState<SaveState>("idle");
-  const [liveWords, setLiveWords] = useState<number | null>(null);
-
-  // Failed saves retry with backoff (1s, 2s, 4s ... capped at 30s) and stay pending
-  // until one lands. `failures` counts the current streak; the toast fires once per streak.
-  const failures = useRef(0);
-  const flushRef = useRef<() => Promise<void>>(async () => {});
-  const flush = useCallback(async () => {
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    const body = pending.current;
-    if (!Object.keys(body).length) return;
-    pending.current = {};
-    setSave("saving");
-    try {
-      const saved = await bookApi.updateChapter(id, n, body);
-      failures.current = 0;
-      qc.setQueryData(bk.chapter(id, n), saved);
-      void qc.invalidateQueries({ queryKey: bk.chapters(id) });
-      void qc.invalidateQueries({ queryKey: ["p", id, "codex", "continuity"] });
-      setSave(Object.keys(pending.current).length ? "pending" : "saved");
-    } catch (e) {
-      pending.current = { ...body, ...pending.current };
-      failures.current += 1;
-      setSave("error");
-      if (failures.current === 1) toast(`Couldn't save: ${friendlyError(e)}. Retrying.`, "error");
-      if (failures.current <= MAX_RETRIES) {
-        const delay = Math.min(30_000, 1000 * 2 ** (failures.current - 1));
-        timer.current = setTimeout(() => void flushRef.current(), delay);
-      } else {
-        toast("Still couldn't save this chapter. Keep this tab open and check your connection.", "error");
-      }
-    }
-  }, [id, n, qc, toast]);
-  useEffect(() => { flushRef.current = flush; }, [flush]);
-
-  const queue = useCallback((patch: ChapterPatch) => {
-    pending.current = { ...pending.current, ...patch };
-    setSave("pending");
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), 800);
-  }, [flush]);
-
-  // Unload path: send whatever is pending with keepalive so it outlives the page.
-  const flushOnUnload = useCallback(() => {
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    const body = pending.current;
-    if (!Object.keys(body).length) return;
-    pending.current = {};
-    sendKeepalive("PATCH", `/projects/${id}/chapters/${n}`, body);
-  }, [id, n]);
-
-  useEffect(() => {
-    const onVisibility = () => { if (document.visibilityState === "hidden") void flush(); };
-    window.addEventListener("pagehide", flushOnUnload);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", flushOnUnload);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [flush, flushOnUnload]);
-
-  // Save whatever is left when leaving the chapter.
-  useEffect(() => () => { void flush(); }, [flush]);
+  const [view, setView] = useState<SaveView>({ generation: 0, state: "idle" });
+  const [saver] = useState(() => new ChapterSave(id, n, setView, (saved) => {
+    qc.setQueryData(bk.chapter(id, n), saved);
+    void qc.invalidateQueries({ queryKey: bk.chapters(id) });
+    void qc.invalidateQueries({ queryKey: bk.versions(id, n) });
+    void qc.invalidateQueries({ queryKey: ["p", id, "codex", "continuity"] });
+  }));
+  const { queue, flush } = saver;
+  const { chapter: c, state: save, review } = view;
+  useEffect(() => saver.mount(), [saver]);
+  useEffect(() => { if (chapter.data) saver.receive(chapter.data); }, [chapter.data, saver]);
 
   // Each edit restarts the Editor's idle timer (quiet mode: 8 s after the last keystroke).
   const [typedAt, setTypedAt] = useState(0);
   const [suggestTick, setSuggestTick] = useState(0);
 
-  const onEditorChange = useCallback((doc: JSONContent, text: string) => {
-    setLiveWords(countWords(text));
+  const onEditorChange = useCallback((doc: JSONContent, text: string, edits: ChapterPatch["edits"]) => {
     setTypedAt(Date.now());
-    queue({ doc: doc as Record<string, unknown>, text });
+    queue({ doc: doc as Record<string, unknown>, text, edits });
   }, [queue]);
 
   // ---- keyboard: Ctrl+S snapshot, [ and ] for prev/next -------------------------
@@ -167,9 +114,8 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void (async () => {
-          await flush();
           try {
-            await bookApi.snapshot(id, n, "Manual snapshot");
+            await bookApi.snapshot(id, n, "Manual snapshot", await flush());
             void qc.invalidateQueries({ queryKey: bk.versions(id, n) });
             toast("Snapshot saved", "success");
           } catch (err) { toast(String(err), "error"); }
@@ -178,6 +124,7 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
         e.preventDefault();
+        if (locked) return;
         setMode("revise");
         setSuggestTick((t) => t + 1); // ask the Editor now (Ctrl+Shift+E)
         return;
@@ -188,24 +135,20 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [flush, id, n, prev, next, qc, router, toast]);
+  }, [flush, id, n, prev, next, qc, router, toast, locked]);
 
   // ---- Editor suggestions (Revise mode) -----------------------------------------
   const suggestions = useSuggestions(id, n);
   const [activeSugg, setActiveSugg] = useState<string | null>(null);
-  const [editorRev, setEditorRev] = useState(0);
   const openSugg = useMemo(() => (mode === "revise" ? suggestions.data ?? [] : []), [mode, suggestions.data]);
   const highlights = useMemo(() => openSugg.map((s) => ({ id: s.id, quote: s.quote })), [openSugg]);
   const onApplied = useCallback((saved: Chapter) => {
     qc.setQueryData(bk.chapter(id, n), saved);
     void qc.invalidateQueries({ queryKey: bk.chapters(id) });
     void qc.invalidateQueries({ queryKey: bk.versions(id, n) });
-    setLiveWords(null);
-    setEditorRev((r) => r + 1); // remount the editor from the server text
   }, [id, n, qc]);
 
-  const c = chapter.data;
-  const words = liveWords ?? c?.word_count ?? 0;
+  const words = useMemo(() => c ? countWords(c.text) : 0, [c]);
 
   return (
     <div className="flex h-full flex-col">
@@ -219,29 +162,60 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
           <Chevron className="h-3.5 w-3.5 text-muted" />
           <span className="truncate font-semibold text-ink">Chapter {n}</span>
         </nav>
-        <Tabs base="chapter-mode" label="Mode" items={MODES} value={mode} onChange={setMode}
+        <Tabs base="chapter-mode" label="Chapter view" items={MODES} value={mode} onChange={setMode}
           className="flex rounded-[10px] bg-sheet p-0.5"
           tabClassName={(on) => clsx("h-8 rounded-[8px] px-3.5 text-[13px] font-semibold capitalize transition-colors",
             on ? "bg-paper text-ink shadow-[0_1px_2px_rgba(20,19,26,0.08)]" : "text-body hover:text-ink")} />
         <div className="flex items-center gap-3 text-[13px] sm:gap-4">
           <label className="hidden items-center gap-2 text-[13px] text-body md:flex" title="Quiet mode: suggestions wait 8 s after you stop typing, or until you ask (Ctrl+Shift+E)">
-            <Switch label="Quiet mode" checked={quiet} onChange={(on) => quietMode.mutate(on)} disabled={!project.data} />
+            <Switch label="Quiet mode" checked={c ? quiet : true} onChange={(on) => quietMode.mutate(on)} disabled={!c || !project.data} />
             Quiet
           </label>
-          <SaveIndicator state={save} />
+          {!view.unsafe && (save === "pending" || save === "saving" || save === "error")
+            ? <span role="status" className="text-muted">Saved on device · server confirmation pending</span>
+            : <SaveIndicator state={save} />}
           <span className="hidden text-body sm:inline"><span className="font-semibold text-ink">{fmt(words)}</span> / {fmt(c?.target_words ?? 0)}</span>
-          {mode === "revise" && c && (
+          {mode === "revise" && !locked && c && (
             <button type="button" onClick={() => setSheet("suggestions")} aria-label="Editor suggestions" aria-haspopup="dialog"
               className="rounded-[8px] p-1.5 text-gall hover:bg-wash xl:hidden">
               <Sparkles className="h-4 w-4" strokeWidth={1.75} />
             </button>
           )}
-          <button type="button" onClick={() => setSheet("agents")} aria-label="Chapter agents" aria-haspopup="dialog"
+          <button type="button" disabled={locked} onClick={() => setSheet("agents")} aria-label="Chapter agents" aria-haspopup="dialog"
             className="rounded-[8px] p-1.5 text-muted hover:bg-sheet hover:text-ink 2xl:hidden">
             <Bot className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
       </header>
+      {c && c.revision == null && <p role="alert" className="p-3 text-fail">Editing paused until the server supports chapter revisions.</p>}
+      {view.unsafe && <p role="alert" className="p-3 text-fail">Local recovery unavailable. Keep this tab open until the server confirms your save.{" "}
+        <button className="underline" onClick={() => void navigator.clipboard.writeText(c?.text ?? "").catch(() =>
+          toast("Select the chapter text and copy it manually.", "error"))}>Copy chapter text</button></p>}
+      {save === "error" && !review && <button className="p-2 text-fail underline" onClick={saver.background}>Save failed. Retry now</button>}
+      {review && c && (
+        <section role="alert" className="max-h-[55vh] overflow-auto border-b border-rule bg-sheet p-4 text-sm">
+          <h2 className="font-semibold">Review a local draft from revision {review.revision}</h2>
+          <p>{view.message ?? "Using the local changes saves the current server copy in Versions first."}</p>
+          <div className="my-3 grid gap-4 sm:grid-cols-2">
+            {[["Local changes", review.patch], [`Saved revision ${c.revision}`, c]].map(([label, data]) => (
+              <div key={String(label)}><strong>{String(label)}</strong>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{Object.keys(review.patch)
+                  .filter(k => k !== "preserve_previous" && (k !== "doc" || !("text" in review.patch)))
+                  .map(k => {
+                    const value = (data as ChapterPatch)[k as keyof ChapterPatch];
+                    return k + " · " + (typeof value === "string" ? value : JSON.stringify(value, null, 2));
+                  }).join("\n")}</pre>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-4">
+            <Button disabled={!!view.message} onClick={() => saver.resolve(true)}>Use local changes</Button>
+            <button disabled={!!view.message} onClick={() => saver.resolve(false)}>Keep saved copy</button>
+            <a download="chapter-draft.json" className="underline"
+              href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(review.patch))}>Download local draft</a>
+          </div>
+        </section>
+      )}
 
       <div className="flex min-h-0 flex-1">
         <div className="hidden md:flex">
@@ -257,38 +231,40 @@ function WriteScreen({ id, n }: { id: string; n: number }) {
               <QueryError title="Couldn't load this chapter." error={chapter.error} onRetry={() => void chapter.refetch()} />
             )}
             {c && (
-              <div key={c.id}>
+              <div key={view.generation} inert={!!review || c.revision == null}>
                 <TitleField c={c} onSave={(title) => queue({ title })} />
                 <p className="mb-10 mt-3 flex items-center gap-2 text-[13px] text-body">
                   <StatusDot status={c.status} /> {c.status}{c.pov && <> · {c.pov}</>}
                 </p>
                 {mode === "plan" && <PlanFields id={id} c={c} queue={queue} />}
-                {mode === "revise" && <ChapterFindings id={id} n={n} />}
+                {(mode === "revise" || (mode === "write" && options.mode === "manual" && options.checks)) && <ChapterFindings id={id} n={n} />}
                 {/* Kept mounted in Plan mode so unsaved prose never resets. */}
                 <div className={mode === "plan" ? "hidden" : undefined}>
-                  <ProseEditor key={editorRev} initialDoc={c.doc} initialText={c.text} onChange={onEditorChange}
+                  <ProseEditor writing={{ chapterId: c.id, options, change, onApplied }}
+                    evidence={c.revision == null ? undefined : { id, number: n, revision: c.revision, ready: save === "saved" || save === "idle" }}
+                    initialDoc={c.doc} initialText={c.text} onChange={onEditorChange}
                     highlights={highlights} activeHighlight={activeSugg} onHighlightClick={setActiveSugg} />
                 </div>
               </div>
             )}
           </div>
         </div>
-        {mode === "revise" && c && (
+        {mode === "revise" && !locked && c && (
           <SuggestionsPanel id={id} n={n} items={openSugg} activeId={activeSugg} onActive={setActiveSugg}
             beforeAction={flush} onApplied={onApplied} quiet={quiet} typedAt={typedAt} requestTick={suggestTick} />
         )}
-        <div className="hidden 2xl:flex"><ChapterAgentPanel projectId={id} chapter={n} /></div>
+        <div className="hidden 2xl:flex">{!locked && c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}</div>
       </div>
 
       <Drawer open={sheet === "binder"} onClose={() => setSheet(null)} side="left" label="Chapters" showClose={false} width="w-[232px]">
         <Binder projectId={id} chapters={rows} current={n} open onToggle={() => setSheet(null)} beforeDelete={flush} />
       </Drawer>
-      <Drawer open={sheet === "suggestions" && mode === "revise" && !!c} onClose={() => setSheet(null)} side="bottom" label="Editor suggestions">
+      <Drawer open={sheet === "suggestions" && !locked && mode === "revise" && !!c} onClose={() => setSheet(null)} side="bottom" label="Editor suggestions">
         <SuggestionsPanel id={id} n={n} items={openSugg} activeId={activeSugg} onActive={setActiveSugg}
           beforeAction={flush} onApplied={onApplied} inDrawer quiet={quiet} typedAt={typedAt} requestTick={suggestTick} />
       </Drawer>
       <Drawer open={sheet === "agents"} onClose={() => setSheet(null)} side="right" label="Chapter agents" width="w-[min(360px,92vw)]">
-        <ChapterAgentPanel projectId={id} chapter={n} />
+        {!locked && c?.revision != null && <ChapterAgentPanel projectId={id} chapter={n} beforeRun={flush} />}
       </Drawer>
     </div>
   );

@@ -114,7 +114,8 @@ def test_models_listing_uses_connection_credentials(client, monkeypatch):
     assert "ok-conn-key" not in res.text
 
 
-def test_test_endpoint_and_friendly_error(client, monkeypatch):
+def test_test_endpoint_and_friendly_error(client, monkeypatch, permit_stub):
+    permit_stub('studio', ('ollama_cloud', 'test', False))
     from server import llm
 
     class Fake:
@@ -148,8 +149,9 @@ def test_playground_streams_sse(client, monkeypatch):
 
 # --------------------------------------------------------------- MCP round trip
 
-async def _mcp_round_trip(project_id):
+async def _mcp_round_trip(project_id, client):
     from mcp.shared.memory import create_connected_server_and_client_session
+    from test_story_evidence import board, send
 
     from server.mcp_server import build_server
 
@@ -164,23 +166,42 @@ async def _mcp_round_trip(project_id):
         w = await session.call_tool("write_chapter", {"project_id": project_id, "number": 1,
                                                       "text": "The orchard was glass at dawn."})
         assert json.loads(w.content[0].text)["word_count"] == 6
-        await session.call_tool("remember", {"project_id": project_id, "content": "Mara fears the orchard."})
+        staged = await session.call_tool("remember", {"project_id": project_id, "content": "Mara fears the orchard."})
         rec = await session.call_tool("recall_memory", {"project_id": project_id, "query": "orchard"})
-        assert "Mara" in rec.content[0].text
+        assert not staged.isError and not rec.isError and not rec.content
+        item = json.loads(staged.content[0].text)
+        assert item["status"] == "pending"
+        url = "/api/projects/" + project_id
+        idea = next(i for i in board(client, url)["items"] if i["id"] == item["id"])
+        assert (idea["decision"], idea["category"], idea["state"]) == ("pending", "idea", "unknown")
+        assert idea["content"] == "Mara fears the orchard."
+        assert send(client, url, "approve", id=item["id"]).status_code == 422
+        again = await session.call_tool("recall_memory", {"project_id": project_id, "query": "orchard"})
+        assert not again.isError and not again.content
         cont = await session.call_tool("run_continuity", {"project_id": project_id})
         assert "count" in json.loads(cont.content[0].text)
         ch = await session.call_tool("get_chapter", {"project_id": project_id, "number": 1})
-        assert "glass at dawn" in json.loads(ch.content[0].text)["text"]
+        base = json.loads(ch.content[0].text)
+        assert "glass at dawn" in base["text"]
+        change = {"project_id": project_id, "number": 1, "text": "After dusk.",
+                  "chapter_id": base["chapter_id"], "expected_revision": base["revision"], "operation_id": "mcp-1"}
+        for _ in range(2):
+            saved = await session.call_tool("write_chapter", change)
+            assert json.loads(saved.content[0].text)["revision"] == base["revision"] + 1
+        stale = await session.call_tool("write_chapter", {**change, "operation_id": "mcp-2", "text": "Old."})
+        assert stale.isError
 
 
 def test_mcp_round_trip(client, project):
     import anyio
-    anyio.run(_mcp_round_trip, project["id"])
+    anyio.run(_mcp_round_trip, project["id"], client)
     from sqlmodel import select
 
     from server import db
     from server.models import ChapterVersion, Memory
     with Session(db.engine()) as s:
-        v = s.exec(select(ChapterVersion)).one()
-        assert v.kind == "draft" and v.produced_by == "mcp"
-        assert s.exec(select(Memory)).one().source == "mcp"
+        versions = s.exec(select(ChapterVersion)).all()
+        assert sorted(v.kind for v in versions) == ["draft", "draft", "snapshot"]
+        assert all(v.produced_by == "mcp" for v in versions if v.kind == "draft")
+        assert next(v for v in versions if v.kind == "snapshot").text == "The orchard was glass at dawn."
+        assert not s.exec(select(Memory)).all()
