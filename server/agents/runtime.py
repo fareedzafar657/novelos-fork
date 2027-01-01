@@ -199,7 +199,7 @@ def transcript(session: Session, thread_id: str, limit: int = 12) -> str:
     if thread and access.policy(session, thread.project_id):
         # A legacy transcript has no verified audience. Scoped context loads reviewed rows by ID.
         return ""
-    msgs = list(session.exec(select(Message).where(Message.thread_id == thread_id)
+    msgs = list(session.exec(select(Message).where(Message.thread_id == thread_id, Message.intent != "unverified")
                              .order_by(col(Message.created_at).desc()).limit(limit)).all())[::-1]
     names = {}
     lines = []
@@ -257,11 +257,13 @@ def _task_fn(project_id: str, agent_id: str, task: str, chapter: int | None, pay
 def run_task(project_id: str, agent_id: str, task: str, chapter: int | None = None, instruction: str = "", *,
              thread_id: str | None = None, hops: int = 0, pipeline: list | None = None,
              pipeline_index: int = 0, pipeline_total: int = 0, proposal_only: bool = False,
-             target_base: tuple[str, int] | None = None) -> Run:
+             target_base: tuple[str, int] | None = None, general_research: bool = False) -> Run:
     if task not in TASKS:
         raise ValueError(f"Unknown task {task}")
     payload = {"instruction": instruction, "thread_id": thread_id, "hops": hops, "pipeline": list(pipeline or []),
                "pipeline_index": pipeline_index, "pipeline_total": pipeline_total, "proposal_only": proposal_only}
+    if general_research:
+        payload["general_research"] = True
     if target_base:
         payload.update(chapter_id=target_base[0], revision=target_base[1])
     elif chapter is not None and task in {"plan", "draft", "edit", "revise"}:
@@ -305,8 +307,10 @@ def _complete(s: Session, run_id: str, agent: Agent, system: str, user: str,
     else:
         last = [0.0]
         persisted = [0.0]
+        prefix = UNVERIFIED if stream_to.intent == "unverified" else ""
 
         def on_text(so_far: str) -> None:
+            so_far = prefix + so_far
             partial[run_id] = so_far
             if jobs.is_cancelled(run_id):
                 raise jobs.Cancelled(run_id)
@@ -561,10 +565,21 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
         return {"feedback": feedback, "applied": False, "context": pack.meta()}
 
     if task == "chat":
+        # Retries and handoffs can enter here without going through author_message.
+        # Never infer an author's opt-in from a model-written instruction.
+        general = agent.role == "researcher" and payload.get("general_research") is True and not hops
+        if agent.role == "researcher" and not general and _linked(s, project_id):
+            notice = "Please ask @Researcher directly in the writers' room to check the evidence."
+            say(notice, intent="note")
+            return {"reply": notice, "handoffs": 0}
+        spec = ("This is unverified general discussion. Do not assert book canon, invent citations, "
+                "or assume the question's premise. Separate suggestions from facts. State uncertainty "
+                "and refer canon questions to evidence review. Do not hand off."
+                if general else _chat_spec(s, project_id, agent))
         pack = ctx.build(s, project_id, agent, task, chapter, instruction,
                          transcript=transcript(s, thread_id) if thread_id else "",
-                         task_spec=_chat_spec(s, project_id, agent))
-        draft = say("", intent="note")  # appears at once; fills in as the model writes
+                         task_spec=spec)
+        draft = say("", intent="unverified" if general else "note")
         try:
             text = _complete(s, run_id, agent, pack.system, pack.user, stream_to=draft)
         except Exception:
@@ -580,8 +595,10 @@ def _execute(s: Session, run_id: str, project_id: str, agent_id: str, task: str,
                     events.publish(project_id, "message.updated", {"id": d.id, "thread_id": thread_id})
             raise
         partial.pop(run_id, None)
-        handoffs = HANDOFF_RE.findall(text)
+        handoffs = [] if general else HANDOFF_RE.findall(text)
         reply = HANDOFF_RE.sub("", text).strip()
+        if general and reply:
+            reply = UNVERIFIED + reply
         if draft is not None:
             draft = s.get(Message, draft.id)  # None only if the placeholder was deleted meanwhile
         if draft is not None:
@@ -927,18 +944,23 @@ def _handoff(s: Session, project_id: str, thread_id: str | None, src: Agent, tar
 
 # ---- author entry points -------------------------------------------------------------------
 
-def _research_question(agent: Agent, body: str) -> str:
-    """Keep model replies to direct canon questions out of the shared transcript."""
-    if agent.role != "researcher":
-        return ""
-    labels = (agent.name, agent.name.split()[0], agent.role)
-    pattern = "|".join(re.escape(label) for label in labels)
+UNVERIFIED = "Unverified general discussion\n\n"
+
+
+def _linked(s: Session, project_id: str) -> bool:
+    return s.exec(select(UniverseMembership).where(UniverseMembership.project_id == project_id)).first() is not None
+
+
+def _research_request(mentioned: list[Agent], body: str) -> tuple[str, bool]:
+    """Default linked researcher requests to review, regardless of punctuation or other mentions."""
+    labels = {name for a in mentioned for name in (a.name, a.name.split()[0], a.role)}
+    pattern = "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
     query = re.sub(rf"(?:^|(?<=\s))@(?:{pattern})(?!\w)", "", body, flags=re.I).strip(" ,:\t\n")
-    if query.casefold().startswith("general:"):
-        return ""
+    if len(mentioned) == 1 and query.casefold().startswith("general:") and query[8:].strip():
+        return "", True
     if query.casefold().startswith("canon:"):
-        return query[6:].strip()
-    return query if query.endswith(("?", "？")) else ""
+        query = query[6:].strip()
+    return query or body, False
 
 
 def author_message(session: Session, project_id: str, thread: Thread, body: str) -> tuple[Message, list[Run], str]:
@@ -946,15 +968,16 @@ def author_message(session: Session, project_id: str, thread: Thread, body: str)
     mentioned = parse_mentions(agents, body)
     if mentioned:
         access.legacy_only(session, project_id)
-    question = _research_question(mentioned[0], body) if len(mentioned) == 1 else ""
-    if question and not session.exec(select(UniverseMembership).where(
-            UniverseMembership.project_id == project_id)).first():
-        question = ""
+    question, general = "", False
+    if any(a.role == "researcher" for a in mentioned) and _linked(session, project_id):
+        question, general = _research_request(mentioned, body)
     msg = post(session, project_id, thread.id, "author", body, intent="question" if mentioned else "note",
                recipients=[a.id for a in mentioned])
     if question:
         return msg, [], question
-    runs = [run_task(project_id, a.id, "chat", thread.chapter, body, thread_id=thread.id, hops=0) for a in mentioned]
+    options = {"general_research": True} if general else {}
+    runs = [run_task(project_id, a.id, "chat", thread.chapter, body, thread_id=thread.id, hops=0,
+                     **options) for a in mentioned]
     return msg, runs, ""
 
 

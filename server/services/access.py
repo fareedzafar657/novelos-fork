@@ -226,7 +226,7 @@ def protected_context(s: Session, scope: Scope, task: str, chapter: int | None, 
         thread = s.get(Thread, thread_id)
         if not thread or thread.project_id != pid:
             raise HTTPException(404, "Thread unavailable.")
-        messages = s.exec(select(Message).where(Message.thread_id == thread_id)
+        messages = s.exec(select(Message).where(Message.thread_id == thread_id, Message.intent != "unverified")
                           .order_by(col(Message.created_at))).all()
         for msg in [m for m in messages if scope.permits("message", m)][-12:]:
             include("message", msg, "Conversation\n" + msg.body)
